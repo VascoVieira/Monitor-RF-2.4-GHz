@@ -16,6 +16,7 @@ import { Esp32GuideSection } from './components/Esp32GuideSection';
 import { GaugesDashboard } from './components/GaugesDashboard';
 import { ProtocolPanel } from './components/ProtocolPanel';
 import { RecentPacketsTable } from './components/RecentPacketsTable';
+import { SignalStrengthMeter } from './components/SignalStrengthMeter';
 import { SpectralOverlapBar } from './components/SpectralOverlapBar';
 import { TelemetryChart } from './components/TelemetryChart';
 import { downloadCsvFile } from './core/rfCsv';
@@ -91,6 +92,20 @@ export default function App() {
   };
 
   const activeSpec = getWifiChannelSpec(rfContext.wifiChannel);
+
+  const rssiSource: 'esp32-ping' | 'esp32-info' | 'manual' =
+    liveMetrics.latestEsp32RssiDbm !== null
+      ? 'esp32-ping'
+      : infoStatus?.ok && infoStatus.rssiDbm !== undefined
+        ? 'esp32-info'
+        : 'manual';
+
+  const effectiveRssiDbm =
+    rssiSource === 'esp32-ping'
+      ? liveMetrics.latestEsp32RssiDbm!
+      : rssiSource === 'esp32-info'
+        ? infoStatus!.rssiDbm!
+        : rfContext.rssiDbm;
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0E17] text-slate-900 dark:text-slate-100">
@@ -183,7 +198,7 @@ export default function App() {
                   Canal Wi-Fi {activeSpec.channel} ({activeSpec.centerMhz} MHz)
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">RSSI {rfContext.rssiDbm} dBm</span>
+                <span className="font-mono tabular-nums">RSSI {effectiveRssiDbm} dBm</span>
               </div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
                 Estação de Medição ESP32 SoftAP vs. nRF24L01+ (Fisher-Yates)
@@ -225,6 +240,7 @@ export default function App() {
                   {infoStatus.channel !== undefined ? ` · Canal AP: ${infoStatus.channel}` : ''}
                   {infoStatus.stations !== undefined ? ` · Estações: ${infoStatus.stations}` : ''}
                   {infoStatus.rxCount !== undefined ? ` · rx_count: ${infoStatus.rxCount}` : ''}
+                  {infoStatus.rssiDbm !== undefined ? ` · rssi: ${infoStatus.rssiDbm} dBm` : ''}
                 </span>
               ) : (
                 <span>/info falhou: {infoStatus.errorMessage}</span>
@@ -390,6 +406,13 @@ export default function App() {
             baseline={baselineSummary}
             interference={interferenceSummary}
             config={config}
+            rssiDbm={effectiveRssiDbm}
+            rssiSource={rssiSource}
+            wifiChannel={activeSpec.channel}
+            centerMhz={activeSpec.centerMhz}
+            onManualRssiChange={(nextDbm) =>
+              setRfContext((prev) => ({ ...prev, rssiDbm: nextDbm }))
+            }
           />
         ) : (
           <>
@@ -463,6 +486,18 @@ export default function App() {
             </div>
           </div>
         </section>
+
+        {/* Live Signal Strength Meter */}
+        <SignalStrengthMeter
+          rssiDbm={effectiveRssiDbm}
+          source={rssiSource}
+          wifiChannel={activeSpec.channel}
+          centerMhz={activeSpec.centerMhz}
+          onManualChange={(nextDbm) =>
+            setRfContext((prev) => ({ ...prev, rssiDbm: nextDbm }))
+          }
+          compact
+        />
 
         {/* Main Time-Series Visualization */}
         <TelemetryChart

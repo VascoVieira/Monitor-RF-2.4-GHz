@@ -264,7 +264,8 @@ export function useRfMonitor() {
         interfererMode,
         rttMs: result.rttMs,
         status: result.status,
-        rssiDbm: ctx.rssiDbm,
+        rssiDbm: result.esp32RssiDbm ?? ctx.rssiDbm,
+        esp32RssiDbm: result.esp32RssiDbm,
         rxCountEsp32: result.rxCountEsp32,
         payloadBytes: result.payloadBytes,
       });

@@ -4,6 +4,7 @@ export interface PingResult {
   status: PacketStatus;
   rttMs: number | null;
   rxCountEsp32: number | null;
+  esp32RssiDbm: number | null;
   payloadBytes: number;
   errorDetail: string | null;
 }
@@ -27,6 +28,18 @@ function extractRxCount(parsed: Record<string, unknown>): number | null {
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   if (typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw))) {
     return Number(raw);
+  }
+  return null;
+}
+
+function extractRssiDbm(parsed: Record<string, unknown>): number | null {
+  const raw = parsed.rssi ?? parsed.rssi_dbm ?? parsed.sta_rssi ?? parsed.rssiDbm;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw < 0 && raw >= -120) {
+    return raw;
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n < 0 && n >= -120) return n;
   }
   return null;
 }
@@ -57,6 +70,7 @@ export async function pingEsp32(
         status: 'OK',
         rttMs,
         rxCountEsp32: null,
+        esp32RssiDbm: null,
         payloadBytes: reqBytes + 64,
         errorDetail: null,
       };
@@ -67,6 +81,7 @@ export async function pingEsp32(
         status: 'ERRO',
         rttMs: null,
         rxCountEsp32: null,
+        esp32RssiDbm: null,
         payloadBytes: 0,
         errorDetail: `HTTP ${response.status} em ${config.ip}`,
       };
@@ -76,6 +91,7 @@ export async function pingEsp32(
     const respBytes = new TextEncoder().encode(text).length;
     let seqMatches = true;
     let rxCountEsp32: number | null = null;
+    let esp32RssiDbm: number | null = null;
 
     if (text.trim().startsWith('{')) {
       try {
@@ -84,6 +100,7 @@ export async function pingEsp32(
           seqMatches = false;
         }
         rxCountEsp32 = extractRxCount(parsed);
+        esp32RssiDbm = extractRssiDbm(parsed);
       } catch {
         // Non-JSON payload still valid if HTTP 200
       }
@@ -94,6 +111,7 @@ export async function pingEsp32(
         status: 'ERRO',
         rttMs: null,
         rxCountEsp32,
+        esp32RssiDbm,
         payloadBytes: 0,
         errorDetail: `Sequência divergente na resposta do ESP32 (esperado seq=${seq}).`,
       };
@@ -103,6 +121,7 @@ export async function pingEsp32(
       status: 'OK',
       rttMs,
       rxCountEsp32,
+      esp32RssiDbm,
       payloadBytes: reqBytes + respBytes,
       errorDetail: null,
     };
@@ -114,6 +133,7 @@ export async function pingEsp32(
         status: 'TIMEOUT',
         rttMs: null,
         rxCountEsp32: null,
+        esp32RssiDbm: null,
         payloadBytes: 0,
         errorDetail: null,
       };
@@ -125,9 +145,10 @@ export async function pingEsp32(
       status: 'ERRO',
       rttMs: null,
       rxCountEsp32: null,
+      esp32RssiDbm: null,
       payloadBytes: 0,
       errorDetail: isHttpsPage
-        ? 'Pedido bloqueado ou inacessível a partir de HTTPS (Mixed Content). Abra a aplicação por HTTP na rede local ao testar o ESP32 real.'
+        ? 'Pedido bloqueado ou inacessível a partir de HTTPS (Mixed Content). Abra a aplicação por HTTP na rede local ou use o APK instalado.'
         : `Falha de rede ao contactar ${buildBaseUrl(config)}${config.endpoint}. Verifique ligação Wi-Fi ao SoftAP do ESP32 e cabeçalhos CORS.`,
     };
   }
@@ -177,6 +198,7 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
         channel: typeof parsed.channel === 'number' ? parsed.channel : undefined,
         stations: typeof parsed.stations === 'number' ? parsed.stations : undefined,
         rxCount: extractRxCount(parsed) ?? undefined,
+        rssiDbm: extractRssiDbm(parsed) ?? undefined,
         uptimeMs: typeof parsed.uptime_ms === 'number' ? parsed.uptime_ms : undefined,
         rawText: text,
       };

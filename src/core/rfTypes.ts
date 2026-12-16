@@ -34,6 +34,7 @@ export interface ProbeSample {
   status: PacketStatus;
   windowLossPct: number;
   rssiDbm: number;
+  esp32RssiDbm: number | null;
   rxCountEsp32: number | null;
   payloadBytes: number;
 }
@@ -73,6 +74,7 @@ export interface LiveMetrics {
   totalLost: number;
   lastStatus: PacketStatus | null;
   latestRxCountEsp32: number | null;
+  latestEsp32RssiDbm: number | null;
   lastErrorDetail: string | null;
 }
 
@@ -82,6 +84,7 @@ export interface Esp32InfoResult {
   channel?: number;
   stations?: number;
   rxCount?: number;
+  rssiDbm?: number;
   uptimeMs?: number;
   rawText?: string;
   errorMessage?: string;

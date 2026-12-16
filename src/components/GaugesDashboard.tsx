@@ -1,12 +1,18 @@
 import React from 'react';
 import { LiveMetrics, PhaseSummary, ProbeConfig } from '../core/rfTypes';
 import { DualArcGauge } from './ModernGauge';
+import { SignalStrengthMeter } from './SignalStrengthMeter';
 
 interface GaugesDashboardProps {
   liveMetrics: LiveMetrics;
   baseline: PhaseSummary;
   interference: PhaseSummary;
   config: ProbeConfig;
+  rssiDbm: number;
+  rssiSource: 'esp32-ping' | 'esp32-info' | 'manual';
+  wifiChannel: number;
+  centerMhz: number;
+  onManualRssiChange: (nextDbm: number) => void;
 }
 
 interface ComparisonRow {
@@ -23,6 +29,11 @@ export const GaugesDashboard: React.FC<GaugesDashboardProps> = ({
   baseline,
   interference,
   config,
+  rssiDbm,
+  rssiSource,
+  wifiChannel,
+  centerMhz,
+  onManualRssiChange,
 }) => {
   const theoreticalMaxPps = Math.max(5, Math.round(1000 / Math.max(50, config.intervalMs)));
 
@@ -151,9 +162,18 @@ export const GaugesDashboard: React.FC<GaugesDashboardProps> = ({
         </div>
       </div>
 
+      {/* Signal Strength RF S-Meter */}
+      <SignalStrengthMeter
+        rssiDbm={rssiDbm}
+        source={rssiSource}
+        wifiChannel={wifiChannel}
+        centerMhz={centerMhz}
+        onManualChange={onManualRssiChange}
+      />
+
       {!hasAnySamples && (
         <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 text-xs text-slate-600 dark:text-slate-400 text-center">
-          Sem medições recolhidas ainda. Prima <strong>Iniciar Teste</strong> no painel superior, recolha amostras em <strong>Baseline</strong> e depois alterne para <strong>COM INTERFERÊNCIA</strong> para preencher os gauges comparativos.
+          Sem medições recolhidas ainda. Prima <strong>Iniciar Guiado</strong> no painel superior, recolha amostras em <strong>Baseline</strong> e depois avance para <strong>COM INTERFERÊNCIA</strong> para preencher os gauges comparativos.
         </div>
       )}
 

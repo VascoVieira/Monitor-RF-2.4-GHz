@@ -139,6 +139,7 @@ export function computeLiveMetrics(
       totalLost: 0,
       lastStatus: null,
       latestRxCountEsp32: null,
+      latestEsp32RssiDbm: null,
       lastErrorDetail,
     };
   }
@@ -163,6 +164,14 @@ export function computeLiveMetrics(
   for (let i = samples.length - 1; i >= 0; i--) {
     if (samples[i].rxCountEsp32 !== null) {
       latestRxCountEsp32 = samples[i].rxCountEsp32;
+      break;
+    }
+  }
+
+  let latestEsp32RssiDbm: number | null = null;
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (samples[i].esp32RssiDbm !== null) {
+      latestEsp32RssiDbm = samples[i].esp32RssiDbm;
       break;
     }
   }
@@ -216,6 +225,7 @@ export function computeLiveMetrics(
     totalLost,
     lastStatus: latest.status,
     latestRxCountEsp32,
+    latestEsp32RssiDbm,
     lastErrorDetail,
   };
 }

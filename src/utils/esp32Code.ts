@@ -7,6 +7,7 @@ export const ESP32_SOFTAP_CODE = `/*
 
 #include <WiFi.h>
 #include <WebServer.h>
+#include <esp_wifi.h>
 
 const char* AP_SSID     = "LAB_RF_24GHZ";
 const char* AP_PASSWORD = "labrf1234"; // mínimo 8 caracteres (ou "" para rede aberta)
@@ -14,6 +15,14 @@ const int   WIFI_CH     = 6;           // Canal Wi-Fi 6 (~2437 MHz)
 
 WebServer server(80);
 volatile unsigned long rxCount = 0;
+
+int getFirstStationRssi() {
+  wifi_sta_list_t staList;
+  if (esp_wifi_ap_get_sta_list(&staList) == ESP_OK && staList.num > 0) {
+    return staList.sta[0].rssi;
+  }
+  return 0;
+}
 
 void sendCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -25,6 +34,7 @@ void handlePing() {
   rxCount++;
   String seq = server.hasArg("seq") ? server.arg("seq") : "0";
   String t0  = server.hasArg("t0")  ? server.arg("t0")  : "0";
+  int staRssi = getFirstStationRssi();
 
   sendCorsHeaders();
 
@@ -33,6 +43,7 @@ void handlePing() {
   payload += "\\"seq\\":" + seq + ",";
   payload += "\\"t0\\":" + t0 + ",";
   payload += "\\"rx_count\\":" + String(rxCount) + ",";
+  if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
   payload += "\\"uptime_ms\\":" + String(millis()) + ",";
   payload += "\\"stations\\":" + String(WiFi.softAPgetStationNum()) + ",";
   payload += "\\"channel\\":" + String(WIFI_CH);
@@ -43,11 +54,13 @@ void handlePing() {
 
 void handleInfo() {
   sendCorsHeaders();
+  int staRssi = getFirstStationRssi();
 
   String payload = "{";
   payload += "\\"ok\\":true,";
   payload += "\\"channel\\":" + String(WIFI_CH) + ",";
   payload += "\\"stations\\":" + String(WiFi.softAPgetStationNum()) + ",";
+  if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
   payload += "\\"rx_count\\":" + String(rxCount) + ",";
   payload += "\\"uptime_ms\\":" + String(millis());
   payload += "}";
