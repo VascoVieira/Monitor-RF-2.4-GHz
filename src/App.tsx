@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Activity,
   Download,
+  Gauge,
   Moon,
   Pause,
   Play,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ComparisonCards } from './components/ComparisonCards';
 import { Esp32GuideSection } from './components/Esp32GuideSection';
+import { GaugesDashboard } from './components/GaugesDashboard';
 import { RecentPacketsTable } from './components/RecentPacketsTable';
 import { SpectralOverlapBar } from './components/SpectralOverlapBar';
 import { TelemetryChart } from './components/TelemetryChart';
@@ -19,6 +21,8 @@ import { downloadCsvFile } from './core/rfCsv';
 import { HttpFetchMode } from './core/rfTypes';
 import { useRfMonitor } from './hooks/useRfMonitor';
 import { getWifiChannelSpec, WIFI_CHANNELS_24GHZ } from './utils/rfChannels';
+
+type WorkspaceTab = 'monitor' | 'dashboard';
 
 export default function App() {
   const {
@@ -40,6 +44,8 @@ export default function App() {
     isTestingInfo,
     testInfoEndpoint,
   } = useRfMonitor();
+
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('monitor');
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -96,26 +102,34 @@ export default function App() {
             aria-label="Secções principais"
             className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300"
           >
-            <a
-              href="#telemetria"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            <button
+              type="button"
+              onClick={() => setActiveTab('monitor')}
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'monitor' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
+              }`}
             >
-              Telemetria
-            </a>
-            <a
-              href="#comparacao"
-              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+              Monitor
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('dashboard')}
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'dashboard' ? 'text-slate-900 dark:text-white underline underline-offset-4' : ''
+              }`}
             >
-              Comparação
-            </a>
+              Dashboard Gauges
+            </button>
             <a
               href="#configuracao"
+              onClick={() => setActiveTab('monitor')}
               className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Configuração
             </a>
             <a
               href="#codigo-esp32"
+              onClick={() => setActiveTab('monitor')}
               className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
               Código ESP32
@@ -287,11 +301,57 @@ export default function App() {
           )}
         </section>
 
-        {/* Live Telemetry KPI Strip */}
-        <section
-          aria-label="Indicadores em tempo real"
-          className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+        {/* View Tab Switcher (Monitor vs Dashboard Gauges) */}
+        <div
+          role="tablist"
+          aria-label="Vistas da estação de medição"
+          className="grid grid-cols-2 gap-2 p-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'monitor'}
+            onClick={() => setActiveTab('monitor')}
+            className={`min-h-[46px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'monitor'
+                ? 'bg-slate-900 text-white dark:bg-cyan-500 dark:text-slate-950 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Activity className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Monitor em Tempo Real</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'dashboard'}
+            onClick={() => setActiveTab('dashboard')}
+            className={`min-h-[46px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'bg-slate-900 text-white dark:bg-cyan-500 dark:text-slate-950 shadow-xs'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Gauge className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>Dashboard (Gauges)</span>
+          </button>
+        </div>
+
+        {activeTab === 'dashboard' ? (
+          <GaugesDashboard
+            liveMetrics={liveMetrics}
+            baseline={baselineSummary}
+            interference={interferenceSummary}
+            config={config}
+          />
+        ) : (
+          <>
+            {/* Live Telemetry KPI Strip */}
+            <section
+              aria-label="Indicadores em tempo real"
+              className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+            >
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
             <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
               RTT Atual
@@ -662,6 +722,8 @@ export default function App() {
 
         {/* Collapsible ESP32 & nRF24L01+ Code (Hidden by default) */}
         <Esp32GuideSection />
+          </>
+        )}
       </main>
     </div>
   );
