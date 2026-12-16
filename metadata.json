@@ -1,0 +1,6 @@
+{
+  "name": "Monitor RF 2.4 GHz — ESP32 & nRF24L01+",
+  "description": "Monitorização local em tempo real de latência RTT e perda de pacotes Wi-Fi 2,4 GHz sob interferência RF controlada.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

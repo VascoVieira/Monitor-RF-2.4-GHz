@@ -1,0 +1,88 @@
+export type InterferencePhase = 'SEM_INTERFERENCIA' | 'COM_INTERFERENCIA';
+
+export type PacketStatus = 'OK' | 'TIMEOUT' | 'ERRO';
+
+export type HttpFetchMode = 'cors-json' | 'no-cors';
+
+export interface ProbeConfig {
+  ip: string;
+  port: number;
+  endpoint: string;
+  httpMode: HttpFetchMode;
+  intervalMs: number;
+  timeoutMs: number;
+  windowSize: 50 | 100;
+}
+
+export interface RfContext {
+  wifiChannel: number;
+  nrfRange: string;
+  interfererModeActive: string;
+  interfererModeBaseline: string;
+  rssiDbm: number;
+}
+
+export interface ProbeSample {
+  seq: number;
+  timestampMs: number;
+  timestampIso: string;
+  phase: InterferencePhase;
+  wifiChannel: number;
+  nrfRange: string;
+  interfererMode: string;
+  rttMs: number | null;
+  status: PacketStatus;
+  windowLossPct: number;
+  rssiDbm: number;
+  rxCountEsp32: number | null;
+  payloadBytes: number;
+}
+
+export interface PhaseTransition {
+  seq: number;
+  timestampMs: number;
+  from: InterferencePhase;
+  to: InterferencePhase;
+}
+
+export interface PhaseSummary {
+  total: number;
+  okCount: number;
+  timeoutCount: number;
+  errorCount: number;
+  lossPct: number;
+  avgRttMs: number | null;
+  minRttMs: number | null;
+  maxRttMs: number | null;
+  p95RttMs: number | null;
+  jitterMs: number | null;
+  packetsPerSec: number;
+}
+
+export interface LiveMetrics {
+  currentRttMs: number | null;
+  avgRttMs: number | null;
+  maxRttMs: number | null;
+  minRttMs: number | null;
+  windowLossPct: number;
+  sessionLossPct: number;
+  packetsPerSec: number;
+  goodputKbps: number;
+  totalSent: number;
+  totalReceived: number;
+  totalLost: number;
+  lastStatus: PacketStatus | null;
+  latestRxCountEsp32: number | null;
+  lastErrorDetail: string | null;
+}
+
+export interface Esp32InfoResult {
+  ok: boolean;
+  rttMs: number | null;
+  channel?: number;
+  stations?: number;
+  rxCount?: number;
+  uptimeMs?: number;
+  rawText?: string;
+  errorMessage?: string;
+}

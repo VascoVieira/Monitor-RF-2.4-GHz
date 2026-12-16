@@ -1,0 +1,668 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  Download,
+  Moon,
+  Pause,
+  Play,
+  Radio,
+  RotateCcw,
+  Sun,
+  Wifi,
+} from 'lucide-react';
+import { ComparisonCards } from './components/ComparisonCards';
+import { Esp32GuideSection } from './components/Esp32GuideSection';
+import { RecentPacketsTable } from './components/RecentPacketsTable';
+import { SpectralOverlapBar } from './components/SpectralOverlapBar';
+import { TelemetryChart } from './components/TelemetryChart';
+import { downloadCsvFile } from './core/rfCsv';
+import { HttpFetchMode } from './core/rfTypes';
+import { useRfMonitor } from './hooks/useRfMonitor';
+import { getWifiChannelSpec, WIFI_CHANNELS_24GHZ } from './utils/rfChannels';
+
+export default function App() {
+  const {
+    config,
+    setConfig,
+    rfContext,
+    setRfContext,
+    isRunning,
+    toggleRunning,
+    phase,
+    switchPhase,
+    samples,
+    transitions,
+    clearData,
+    liveMetrics,
+    baselineSummary,
+    interferenceSummary,
+    infoStatus,
+    isTestingInfo,
+    testInfoEndpoint,
+  } = useRfMonitor();
+
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('rf_monitor_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (darkMode) {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    try {
+      localStorage.setItem('rf_monitor_theme', darkMode ? 'dark' : 'light');
+    } catch {
+      // ignore
+    }
+  }, [darkMode]);
+
+  const handleChannelChange = (channel: number) => {
+    const spec = getWifiChannelSpec(channel);
+    setRfContext((prev) => ({
+      ...prev,
+      wifiChannel: spec.channel,
+      nrfRange: spec.suggestedNrfRange,
+      interfererModeActive: `Fisher-Yates ${spec.suggestedNrfRange}`,
+    }));
+  };
+
+  const handleExportCsv = () => {
+    if (samples.length === 0) return;
+    downloadCsvFile(samples, rfContext.wifiChannel);
+  };
+
+  const activeSpec = getWifiChannelSpec(rfContext.wifiChannel);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0E17] text-slate-900 dark:text-slate-100">
+      {/* Top Bar Contract: 3 zones separated by gap-8 */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-8">
+          <a
+            href="#top"
+            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          >
+            Monitor RF 2.4 GHz
+          </a>
+
+          <nav
+            aria-label="Secções principais"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300"
+          >
+            <a
+              href="#telemetria"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Telemetria
+            </a>
+            <a
+              href="#comparacao"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Comparação
+            </a>
+            <a
+              href="#configuracao"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Configuração
+            </a>
+            <a
+              href="#codigo-esp32"
+              className="hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Código ESP32
+            </a>
+          </nav>
+
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={samples.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Exportar CSV</span>
+          </button>
+        </div>
+      </header>
+
+      <main id="top" className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-6">
+        {/* Bench Control Console */}
+        <section
+          aria-label="Controlos do experimento"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-4"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <span
+                  className={
+                    isRunning
+                      ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                      : 'font-medium text-slate-600 dark:text-slate-300'
+                  }
+                >
+                  {isRunning ? '● Sondagem ativa' : '○ Em pausa'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  ESP32 SoftAP {config.ip}
+                  {config.port !== 80 ? `:${config.port}` : ''}
+                  {config.endpoint}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  Canal Wi-Fi {activeSpec.channel} ({activeSpec.centerMhz} MHz)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">RSSI {rfContext.rssiDbm} dBm</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
+                Estação de Medição ESP32 SoftAP vs. nRF24L01+ (Fisher-Yates)
+              </h1>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={testInfoEndpoint}
+                disabled={isTestingInfo}
+                className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {isTestingInfo ? 'A testar /info…' : 'Testar /info'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDarkMode((prev) => !prev)}
+                aria-label={darkMode ? 'Ativar tema claro' : 'Ativar tema escuro'}
+                className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          {infoStatus && (
+            <div
+              className={`p-3 rounded-lg border text-xs font-mono tabular-nums ${
+                infoStatus.ok
+                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+              }`}
+            >
+              {infoStatus.ok ? (
+                <span>
+                  /info OK ({infoStatus.rttMs?.toFixed(1)} ms)
+                  {infoStatus.channel !== undefined ? ` · Canal AP: ${infoStatus.channel}` : ''}
+                  {infoStatus.stations !== undefined ? ` · Estações: ${infoStatus.stations}` : ''}
+                  {infoStatus.rxCount !== undefined ? ` · rx_count: ${infoStatus.rxCount}` : ''}
+                </span>
+              ) : (
+                <span>/info falhou: {infoStatus.errorMessage}</span>
+              )}
+            </div>
+          )}
+
+          {/* Primary Touch-Friendly Action & Phase Controls */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div className="lg:col-span-5 grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={toggleRunning}
+                className={`min-h-[52px] px-4 py-3 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isRunning
+                    ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white'
+                    : 'bg-cyan-600 text-white hover:bg-cyan-700 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400'
+                }`}
+              >
+                {isRunning ? (
+                  <>
+                    <Pause className="w-4 h-4" aria-hidden="true" />
+                    <span>Pausar Teste</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-4 h-4" aria-hidden="true" />
+                    <span>Iniciar Teste</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={clearData}
+                className="min-h-[52px] px-4 py-3 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                <span>Limpar Dados</span>
+              </button>
+            </div>
+
+            <div
+              role="group"
+              aria-label="Estado do experimento de interferência"
+              className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2 p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700"
+            >
+              <button
+                type="button"
+                onClick={() => switchPhase('SEM_INTERFERENCIA')}
+                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  phase === 'SEM_INTERFERENCIA'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                }`}
+              >
+                <Wifi className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>SEM INTERFERÊNCIA (Baseline)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => switchPhase('COM_INTERFERENCIA')}
+                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                  phase === 'COM_INTERFERENCIA'
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                }`}
+              >
+                <Radio className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>COM INTERFERÊNCIA (Ativo)</span>
+              </button>
+            </div>
+          </div>
+
+          {liveMetrics.lastErrorDetail && (
+            <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200">
+              <strong>Diagnóstico ESP32:</strong> {liveMetrics.lastErrorDetail}
+            </div>
+          )}
+        </section>
+
+        {/* Live Telemetry KPI Strip */}
+        <section
+          aria-label="Indicadores em tempo real"
+          className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              RTT Atual
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+              {liveMetrics.currentRttMs !== null ? liveMetrics.currentRttMs.toFixed(1) : '—'}
+              <span className="text-xs font-normal text-slate-400 ml-1.5">ms</span>
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+              Mín: {liveMetrics.minRttMs !== null ? `${liveMetrics.minRttMs.toFixed(1)} ms` : '—'} ·{' '}
+              {liveMetrics.lastStatus ?? 'A aguardar'}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              RTT Médio / Pico
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white">
+              {liveMetrics.avgRttMs !== null ? liveMetrics.avgRttMs.toFixed(1) : '—'}
+              <span className="text-xs font-normal text-slate-400 ml-1.5">ms</span>
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+              Pico: {liveMetrics.maxRttMs !== null ? `${liveMetrics.maxRttMs.toFixed(1)} ms` : '—'}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Perda (Janela {config.windowSize})
+            </div>
+            <div
+              className={`mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold ${
+                liveMetrics.windowLossPct >= 10
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : liveMetrics.windowLossPct > 2
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-700 dark:text-emerald-400'
+              }`}
+            >
+              {liveMetrics.totalSent > 0 ? liveMetrics.windowLossPct.toFixed(1) : '—'}
+              <span className="text-xs font-normal text-slate-400 ml-1.5">%</span>
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
+              Sessão acum.: {liveMetrics.totalSent > 0 ? `${liveMetrics.sessionLossPct.toFixed(1)}%` : '—'}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
+            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Taxa Útil / ESP32 RX
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white flex items-baseline">
+              <span>{liveMetrics.packetsPerSec.toFixed(1)}</span>
+              <span className="text-xs font-normal text-slate-400 ml-1.5">pps</span>
+            </div>
+            <div className="mt-1.5 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 inline-flex flex-wrap items-center gap-1">
+              <Activity className="w-3 h-3" aria-hidden="true" />
+              <span>
+                {liveMetrics.goodputKbps.toFixed(1)} kbps · rx_esp32:{' '}
+                {liveMetrics.latestRxCountEsp32 ?? '—'}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* Main Time-Series Visualization */}
+        <TelemetryChart
+          samples={samples}
+          transitions={transitions}
+          timeoutMs={config.timeoutMs}
+          windowSize={config.windowSize}
+          currentPhase={phase}
+        />
+
+        {/* Side-by-Side Comparison */}
+        <ComparisonCards
+          baseline={baselineSummary}
+          interference={interferenceSummary}
+        />
+
+        {/* Probe & RF Parameter Configuration */}
+        <section
+          id="configuracao"
+          className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 space-y-5"
+        >
+          <div>
+            <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100">
+              Parâmetros de Sondagem e Contexto RF (2,4 GHz)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Configure o endereço do ESP32 SoftAP, temporização e metadados da sessão para registo no CSV
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 border-b border-slate-100 dark:border-slate-800 pb-2">
+                Ligação ESP32 SoftAP e Temporização
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block sm:col-span-2">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    IP do ESP32
+                  </span>
+                  <input
+                    type="text"
+                    value={config.ip}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, ip: e.target.value }))}
+                    placeholder="192.168.4.1"
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Porta HTTP
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={config.port}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        port: Math.max(1, Math.min(65535, Number(e.target.value) || 80)),
+                      }))
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Endpoint de Sondagem
+                  </span>
+                  <input
+                    type="text"
+                    value={config.endpoint}
+                    onChange={(e) => setConfig((prev) => ({ ...prev, endpoint: e.target.value }))}
+                    placeholder="/ping"
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Modo Pedido HTTP
+                  </span>
+                  <select
+                    value={config.httpMode}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        httpMode: e.target.value as HttpFetchMode,
+                      }))
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  >
+                    <option value="cors-json">CORS + JSON seq/rx_count (Recomendado)</option>
+                    <option value="no-cors">Modo no-cors (sem cabeçalhos CORS)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Intervalo: <strong className="font-mono">{config.intervalMs} ms</strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={50}
+                    max={1000}
+                    step={10}
+                    value={config.intervalMs}
+                    onChange={(e) =>
+                      setConfig((prev) => ({ ...prev, intervalMs: Number(e.target.value) }))
+                    }
+                    className="w-full accent-cyan-600 cursor-pointer mt-2"
+                  />
+                  <div className="flex justify-between text-[11px] font-mono text-slate-400 mt-0.5">
+                    <span>50 ms</span>
+                    <span>1000 ms</span>
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Timeout (ms)
+                  </span>
+                  <input
+                    type="number"
+                    min={100}
+                    max={3000}
+                    step={50}
+                    value={config.timeoutMs}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        timeoutMs: Math.max(100, Math.min(3000, Number(e.target.value) || 500)),
+                      }))
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+
+                <div className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Janela de Perda
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+                    {([50, 100] as const).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        onClick={() => setConfig((prev) => ({ ...prev, windowSize: w }))}
+                        className={`py-1.5 text-xs font-mono font-semibold rounded-md transition-colors cursor-pointer ${
+                          config.windowSize === w
+                            ? 'bg-white dark:bg-slate-950 text-slate-900 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {w} pct
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 border-b border-slate-100 dark:border-slate-800 pb-2">
+                Canal Wi-Fi, Interferidor nRF24L01+ e RSSI Manual
+              </h3>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Canal Wi-Fi do AP (2,4 GHz)
+                  </span>
+                  <select
+                    value={rfContext.wifiChannel}
+                    onChange={(e) => handleChannelChange(Number(e.target.value))}
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  >
+                    {WIFI_CHANNELS_24GHZ.map((c) => (
+                      <option key={c.channel} value={c.channel}>
+                        Canal {c.channel} ({c.centerMhz} MHz) — nRF {c.suggestedNrfRange}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Faixa nRF24L01+ (0..125)
+                  </span>
+                  <input
+                    type="text"
+                    value={rfContext.nrfRange}
+                    onChange={(e) =>
+                      setRfContext((prev) => ({ ...prev, nrfRange: e.target.value }))
+                    }
+                    placeholder="27..47"
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Modo Interferidor (Ativo)
+                  </span>
+                  <input
+                    type="text"
+                    value={rfContext.interfererModeActive}
+                    onChange={(e) =>
+                      setRfContext((prev) => ({
+                        ...prev,
+                        interfererModeActive: e.target.value,
+                      }))
+                    }
+                    placeholder="Fisher-Yates 27..47"
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Modo em Baseline
+                  </span>
+                  <input
+                    type="text"
+                    value={rfContext.interfererModeBaseline}
+                    onChange={(e) =>
+                      setRfContext((prev) => ({
+                        ...prev,
+                        interfererModeBaseline: e.target.value,
+                      }))
+                    }
+                    placeholder="Pausa"
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <label className="block sm:col-span-2">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    RSSI observado no telemóvel:{' '}
+                    <strong className="font-mono text-slate-900 dark:text-white">
+                      {rfContext.rssiDbm} dBm
+                    </strong>
+                  </span>
+                  <input
+                    type="range"
+                    min={-95}
+                    max={-20}
+                    step={1}
+                    value={rfContext.rssiDbm}
+                    onChange={(e) =>
+                      setRfContext((prev) => ({ ...prev, rssiDbm: Number(e.target.value) }))
+                    }
+                    className="w-full accent-cyan-600 cursor-pointer mt-2"
+                  />
+                  <div className="flex justify-between text-[11px] font-mono text-slate-400 mt-0.5">
+                    <span>-95 dBm (fraco)</span>
+                    <span>-20 dBm (muito próximo)</span>
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Valor exato (dBm)
+                  </span>
+                  <input
+                    type="number"
+                    min={-100}
+                    max={0}
+                    value={rfContext.rssiDbm}
+                    onChange={(e) =>
+                      setRfContext((prev) => ({
+                        ...prev,
+                        rssiDbm: Math.max(-100, Math.min(0, Number(e.target.value) || -55)),
+                      }))
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+                  />
+                </label>
+              </div>
+
+              <SpectralOverlapBar
+                wifiChannel={rfContext.wifiChannel}
+                nrfRange={rfContext.nrfRange}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Recent Packet Log */}
+        <RecentPacketsTable samples={samples} />
+
+        {/* Collapsible ESP32 & nRF24L01+ Code (Hidden by default) */}
+        <Esp32GuideSection />
+      </main>
+    </div>
+  );
+}
