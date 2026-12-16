@@ -1,0 +1,45 @@
+name: Build Monitor RF 2.4 GHz
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Verificar TypeScript e Compilar (Vite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Instalar dependências
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Verificar tipos (TypeScript)
+        run: npm run lint
+
+      - name: Compilar aplicação para produção
+        run: npm run build
+
+      - name: Publicar artifact compilado (dist)
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-rf-24ghz-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
