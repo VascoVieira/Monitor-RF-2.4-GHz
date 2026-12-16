@@ -1,0 +1,12 @@
+{
+  "appId": "pt.rfmonitor.esp32",
+  "appName": "Monitor RF 2.4 GHz",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}

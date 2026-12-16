@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { ProbeSample } from './rfTypes';
 
 function csvEscape(value: string | number): string {
@@ -40,13 +43,48 @@ export function buildCsvContent(samples: ProbeSample[]): string {
   return [header, ...rows].join('\n');
 }
 
-export function downloadCsvFile(samples: ProbeSample[], wifiChannel: number): void {
+export async function downloadCsvFile(
+  samples: ProbeSample[],
+  wifiChannel: number
+): Promise<void> {
   const csv = buildCsvContent(samples);
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
   const now = new Date();
   const stamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `rf_24ghz_ch${wifiChannel}_${stamp}.csv`;
+
+  if (Capacitor.isNativePlatform()) {
+    try {
+      const writeRes = await Filesystem.writeFile({
+        path: filename,
+        data: csv,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8,
+      });
+      await Share.share({
+        title: filename,
+        text: 'Registo CSV — Monitor RF 2,4 GHz',
+        url: writeRes.uri,
+        dialogTitle: 'Guardar ou partilhar CSV',
+      });
+      return;
+    } catch {
+      // Fallback to Documents directory if Share sheet is unavailable
+      try {
+        await Filesystem.writeFile({
+          path: filename,
+          data: csv,
+          directory: Directory.Documents,
+          encoding: Encoding.UTF8,
+        });
+        return;
+      } catch {
+        // Fall through to standard browser blob fallback
+      }
+    }
+  }
+
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
 
   const anchor = document.createElement('a');
   anchor.href = url;

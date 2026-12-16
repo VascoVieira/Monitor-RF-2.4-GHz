@@ -1,4 +1,4 @@
-name: Build Monitor RF 2.4 GHz
+name: Build Web & Android APK (Monitor RF 2.4 GHz)
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
 
 jobs:
   build:
-    name: Verificar TypeScript e Compilar (Vite)
+    name: Compilar Web (Vite) e APK Android (Capacitor)
     runs-on: ubuntu-latest
 
     steps:
@@ -22,7 +22,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Instalar dependências
+      - name: Instalar dependências npm
         run: |
           if [ -f package-lock.json ]; then
             npm ci --legacy-peer-deps
@@ -33,13 +33,58 @@ jobs:
       - name: Verificar tipos (TypeScript)
         run: npm run lint
 
-      - name: Compilar aplicação para produção
+      - name: Compilar aplicação web (dist)
         run: npm run build
 
-      - name: Publicar artifact compilado (dist)
+      - name: Publicar artifact Web (dist)
         uses: actions/upload-artifact@v4
         with:
           name: monitor-rf-24ghz-dist
           path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Configurar Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Aceitar licenças e preparar plataforma Android SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-37" "build-tools;37.0.0" || true
+
+      - name: Gerar projeto Android Capacitor e ativar HTTP local (cleartext)
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          node -e '
+            const fs = require("fs");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let xml = fs.readFileSync(manifestPath, "utf8");
+            if (!xml.includes("usesCleartextTraffic")) {
+              xml = xml.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"");
+              fs.writeFileSync(manifestPath, xml, "utf8");
+            }
+          '
+          npx cap sync android
+
+      - name: Compilar APK Debug instalável
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../Monitor-RF-2.4GHz-debug.apk
+
+      - name: Publicar APK instalável
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-rf-24ghz-apk
+          path: Monitor-RF-2.4GHz-debug.apk
           if-no-files-found: error
           retention-days: 30
