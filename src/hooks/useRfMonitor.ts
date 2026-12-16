@@ -7,15 +7,19 @@ import {
 import { checkEsp32Info, pingEsp32 } from '../core/rfProbeClient';
 import {
   Esp32InfoResult,
+  GuidedProgress,
+  GuidedStage,
   InterferencePhase,
   LiveMetrics,
   PhaseTransition,
   ProbeConfig,
   ProbeSample,
+  ProtocolConfig,
+  ProtocolMode,
   RfContext,
 } from '../core/rfTypes';
 
-const MAX_STORED_SAMPLES = 4000;
+const MAX_STORED_SAMPLES = 5000;
 
 const DEFAULT_CONFIG: ProbeConfig = {
   ip: '192.168.4.1',
@@ -33,6 +37,13 @@ const DEFAULT_CONTEXT: RfContext = {
   interfererModeActive: 'Fisher-Yates 27..47',
   interfererModeBaseline: 'Pausa',
   rssiDbm: -54,
+};
+
+const DEFAULT_PROTOCOL: ProtocolConfig = {
+  protocolMode: 'guided',
+  limitType: 'time',
+  targetSeconds: 30,
+  targetSamples: 200,
 };
 
 export function useRfMonitor() {
@@ -56,8 +67,22 @@ export function useRfMonitor() {
     return DEFAULT_CONTEXT;
   });
 
+  const [protocolConfig, setProtocolConfig] = useState<ProtocolConfig>(() => {
+    try {
+      const saved = localStorage.getItem('rf_monitor_protocol_v1');
+      if (saved) return { ...DEFAULT_PROTOCOL, ...JSON.parse(saved) };
+    } catch {
+      // ignore storage errors
+    }
+    return DEFAULT_PROTOCOL;
+  });
+
   const [isRunning, setIsRunning] = useState(false);
   const [phase, setPhase] = useState<InterferencePhase>('SEM_INTERFERENCIA');
+  const [guidedStage, setGuidedStage] = useState<GuidedStage>('idle');
+  const [elapsedDisplayMs, setElapsedDisplayMs] = useState(0);
+  const [phaseSamplesDisplay, setPhaseSamplesDisplay] = useState(0);
+
   const [samples, setSamples] = useState<ProbeSample[]>([]);
   const [transitions, setTransitions] = useState<PhaseTransition[]>([]);
   const [lastErrorDetail, setLastErrorDetail] = useState<string | null>(null);
@@ -67,14 +92,23 @@ export function useRfMonitor() {
   const seqRef = useRef(0);
   const configRef = useRef(config);
   const rfContextRef = useRef(rfContext);
+  const protocolConfigRef = useRef(protocolConfig);
   const phaseRef = useRef(phase);
+  const guidedStageRef = useRef(guidedStage);
   const samplesRef = useRef<ProbeSample[]>(samples);
   const isRunningRef = useRef(isRunning);
   const timerRef = useRef<number | null>(null);
 
+  // Accurate active-time & sample counters per guided phase
+  const accumulatedPhaseMsRef = useRef(0);
+  const activeRunStartedAtRef = useRef<number | null>(null);
+  const phaseSamplesCountRef = useRef(0);
+
   configRef.current = config;
   rfContextRef.current = rfContext;
+  protocolConfigRef.current = protocolConfig;
   phaseRef.current = phase;
+  guidedStageRef.current = guidedStage;
   samplesRef.current = samples;
   isRunningRef.current = isRunning;
 
@@ -93,6 +127,40 @@ export function useRfMonitor() {
       // ignore
     }
   }, [rfContext]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('rf_monitor_protocol_v1', JSON.stringify(protocolConfig));
+    } catch {
+      // ignore
+    }
+  }, [protocolConfig]);
+
+  const getActiveElapsedMs = useCallback(() => {
+    if (activeRunStartedAtRef.current === null) {
+      return accumulatedPhaseMsRef.current;
+    }
+    return accumulatedPhaseMsRef.current + (performance.now() - activeRunStartedAtRef.current);
+  }, []);
+
+  const finishCurrentGuidedStage = useCallback(() => {
+    const stage = guidedStageRef.current;
+    if (activeRunStartedAtRef.current !== null) {
+      accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
+      activeRunStartedAtRef.current = null;
+    }
+    isRunningRef.current = false;
+    setIsRunning(false);
+    setElapsedDisplayMs(accumulatedPhaseMsRef.current);
+
+    if (stage === 'running_baseline') {
+      guidedStageRef.current = 'awaiting_d2';
+      setGuidedStage('awaiting_d2');
+    } else if (stage === 'running_interference') {
+      guidedStageRef.current = 'completed';
+      setGuidedStage('completed');
+    }
+  }, []);
 
   const appendSample = useCallback(
     (rawSample: Omit<ProbeSample, 'windowLossPct'>) => {
@@ -119,6 +187,30 @@ export function useRfMonitor() {
     []
   );
 
+  // High-resolution timer for guided progress & time-limit completion
+  useEffect(() => {
+    if (!isRunning || protocolConfig.protocolMode !== 'guided') {
+      return;
+    }
+
+    const tickInterval = window.setInterval(() => {
+      const elapsed = getActiveElapsedMs();
+      setElapsedDisplayMs(elapsed);
+
+      if (
+        protocolConfigRef.current.limitType === 'time' &&
+        elapsed >= protocolConfigRef.current.targetSeconds * 1000
+      ) {
+        finishCurrentGuidedStage();
+      }
+    }, 80);
+
+    return () => {
+      window.clearInterval(tickInterval);
+    };
+  }, [isRunning, protocolConfig.protocolMode, getActiveElapsedMs, finishCurrentGuidedStage]);
+
+  // Core probe scheduling loop
   useEffect(() => {
     if (!isRunning) {
       if (timerRef.current !== null) {
@@ -132,6 +224,18 @@ export function useRfMonitor() {
 
     const scheduleNext = async () => {
       if (cancelled || !isRunningRef.current) return;
+
+      const proto = protocolConfigRef.current;
+      if (proto.protocolMode === 'guided') {
+        if (proto.limitType === 'time' && getActiveElapsedMs() >= proto.targetSeconds * 1000) {
+          finishCurrentGuidedStage();
+          return;
+        }
+        if (proto.limitType === 'samples' && phaseSamplesCountRef.current >= proto.targetSamples) {
+          finishCurrentGuidedStage();
+          return;
+        }
+      }
 
       const tickStart = performance.now();
       seqRef.current += 1;
@@ -167,6 +271,21 @@ export function useRfMonitor() {
 
       setLastErrorDetail(result.errorDetail);
 
+      if (protocolConfigRef.current.protocolMode === 'guided') {
+        phaseSamplesCountRef.current += 1;
+        setPhaseSamplesDisplay(phaseSamplesCountRef.current);
+
+        const pCfg = protocolConfigRef.current;
+        if (pCfg.limitType === 'samples' && phaseSamplesCountRef.current >= pCfg.targetSamples) {
+          finishCurrentGuidedStage();
+          return;
+        }
+        if (pCfg.limitType === 'time' && getActiveElapsedMs() >= pCfg.targetSeconds * 1000) {
+          finishCurrentGuidedStage();
+          return;
+        }
+      }
+
       const elapsed = performance.now() - tickStart;
       const waitMs = Math.max(15, configRef.current.intervalMs - elapsed);
       timerRef.current = window.setTimeout(scheduleNext, waitMs);
@@ -181,13 +300,85 @@ export function useRfMonitor() {
         timerRef.current = null;
       }
     };
-  }, [isRunning, appendSample]);
+  }, [isRunning, appendSample, finishCurrentGuidedStage, getActiveElapsedMs]);
 
   const toggleRunning = useCallback(() => {
-    setIsRunning((prev) => !prev);
+    if (protocolConfigRef.current.protocolMode === 'free') {
+      setIsRunning((prev) => !prev);
+      return;
+    }
+
+    // Guided mode start / pause / resume
+    if (isRunningRef.current) {
+      if (activeRunStartedAtRef.current !== null) {
+        accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
+        activeRunStartedAtRef.current = null;
+        setElapsedDisplayMs(accumulatedPhaseMsRef.current);
+      }
+      setIsRunning(false);
+      return;
+    }
+
+    const stage = guidedStageRef.current;
+    if (stage === 'awaiting_d2') {
+      // Require explicit D2 confirmation button to advance from pause
+      return;
+    }
+
+    if (stage === 'idle' || stage === 'completed') {
+      seqRef.current = 0;
+      setSamples([]);
+      setTransitions([]);
+      setLastErrorDetail(null);
+      phaseRef.current = 'SEM_INTERFERENCIA';
+      setPhase('SEM_INTERFERENCIA');
+      accumulatedPhaseMsRef.current = 0;
+      phaseSamplesCountRef.current = 0;
+      setElapsedDisplayMs(0);
+      setPhaseSamplesDisplay(0);
+      guidedStageRef.current = 'running_baseline';
+      setGuidedStage('running_baseline');
+      activeRunStartedAtRef.current = performance.now();
+      setIsRunning(true);
+      return;
+    }
+
+    // Resume mid-phase
+    activeRunStartedAtRef.current = performance.now();
+    setIsRunning(true);
+  }, []);
+
+  const confirmStartInterference = useCallback(() => {
+    if (guidedStageRef.current !== 'awaiting_d2') return;
+
+    const currentSeq = seqRef.current;
+    const now = Date.now();
+    setTransitions((prev) => [
+      ...prev,
+      {
+        seq: currentSeq + 1,
+        timestampMs: now,
+        from: 'SEM_INTERFERENCIA',
+        to: 'COM_INTERFERENCIA',
+      },
+    ]);
+
+    phaseRef.current = 'COM_INTERFERENCIA';
+    setPhase('COM_INTERFERENCIA');
+    accumulatedPhaseMsRef.current = 0;
+    phaseSamplesCountRef.current = 0;
+    setElapsedDisplayMs(0);
+    setPhaseSamplesDisplay(0);
+    guidedStageRef.current = 'running_interference';
+    setGuidedStage('running_interference');
+    activeRunStartedAtRef.current = performance.now();
+    setIsRunning(true);
   }, []);
 
   const switchPhase = useCallback((nextPhase: InterferencePhase) => {
+    if (protocolConfigRef.current.protocolMode === 'guided') {
+      return;
+    }
     if (nextPhase === phaseRef.current) return;
     const currentSeq = seqRef.current;
     const now = Date.now();
@@ -202,10 +393,41 @@ export function useRfMonitor() {
         },
       ]);
     }
+    phaseRef.current = nextPhase;
     setPhase(nextPhase);
   }, []);
 
+  const setProtocolMode = useCallback((mode: ProtocolMode) => {
+    if (mode === protocolConfigRef.current.protocolMode) return;
+    if (isRunningRef.current) {
+      if (activeRunStartedAtRef.current !== null) {
+        accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
+        activeRunStartedAtRef.current = null;
+      }
+      isRunningRef.current = false;
+      setIsRunning(false);
+    }
+    guidedStageRef.current = 'idle';
+    setGuidedStage('idle');
+    accumulatedPhaseMsRef.current = 0;
+    phaseSamplesCountRef.current = 0;
+    setElapsedDisplayMs(0);
+    setPhaseSamplesDisplay(0);
+    setProtocolConfig((prev) => ({ ...prev, protocolMode: mode }));
+  }, []);
+
   const clearData = useCallback(() => {
+    if (isRunningRef.current) {
+      isRunningRef.current = false;
+      setIsRunning(false);
+    }
+    activeRunStartedAtRef.current = null;
+    accumulatedPhaseMsRef.current = 0;
+    phaseSamplesCountRef.current = 0;
+    setElapsedDisplayMs(0);
+    setPhaseSamplesDisplay(0);
+    guidedStageRef.current = 'idle';
+    setGuidedStage('idle');
     seqRef.current = 0;
     setSamples([]);
     setTransitions([]);
@@ -218,6 +440,43 @@ export function useRfMonitor() {
     setInfoStatus(res);
     setIsTestingInfo(false);
   }, []);
+
+  const guidedProgress: GuidedProgress = useMemo(() => {
+    const isTime = protocolConfig.limitType === 'time';
+    const targetMs = Math.max(1000, protocolConfig.targetSeconds * 1000);
+    const targetCount = Math.max(1, protocolConfig.targetSamples);
+
+    let progressPct = 0;
+    let remainingSeconds: number | null = null;
+    let remainingSamples: number | null = null;
+
+    if (guidedStage === 'awaiting_d2' || guidedStage === 'completed') {
+      progressPct = 100;
+      remainingSeconds = isTime ? 0 : null;
+      remainingSamples = isTime ? null : 0;
+    } else if (guidedStage === 'idle') {
+      progressPct = 0;
+      remainingSeconds = isTime ? protocolConfig.targetSeconds : null;
+      remainingSamples = isTime ? null : protocolConfig.targetSamples;
+    } else {
+      if (isTime) {
+        progressPct = Math.min(100, (elapsedDisplayMs / targetMs) * 100);
+        remainingSeconds = Math.max(0, (targetMs - elapsedDisplayMs) / 1000);
+      } else {
+        progressPct = Math.min(100, (phaseSamplesDisplay / targetCount) * 100);
+        remainingSamples = Math.max(0, targetCount - phaseSamplesDisplay);
+      }
+    }
+
+    return {
+      stage: guidedStage,
+      elapsedPhaseMs: elapsedDisplayMs,
+      phaseSamplesCount: phaseSamplesDisplay,
+      progressPct,
+      remainingSeconds,
+      remainingSamples,
+    };
+  }, [guidedStage, elapsedDisplayMs, phaseSamplesDisplay, protocolConfig]);
 
   const liveMetrics: LiveMetrics = useMemo(
     () => computeLiveMetrics(samples, config.intervalMs, isRunning, lastErrorDetail),
@@ -239,6 +498,11 @@ export function useRfMonitor() {
     setConfig,
     rfContext,
     setRfContext,
+    protocolConfig,
+    setProtocolConfig,
+    setProtocolMode,
+    guidedProgress,
+    confirmStartInterference,
     isRunning,
     toggleRunning,
     phase,

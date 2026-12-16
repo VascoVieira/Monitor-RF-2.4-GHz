@@ -14,6 +14,7 @@ import {
 import { ComparisonCards } from './components/ComparisonCards';
 import { Esp32GuideSection } from './components/Esp32GuideSection';
 import { GaugesDashboard } from './components/GaugesDashboard';
+import { ProtocolPanel } from './components/ProtocolPanel';
 import { RecentPacketsTable } from './components/RecentPacketsTable';
 import { SpectralOverlapBar } from './components/SpectralOverlapBar';
 import { TelemetryChart } from './components/TelemetryChart';
@@ -30,6 +31,11 @@ export default function App() {
     setConfig,
     rfContext,
     setRfContext,
+    protocolConfig,
+    setProtocolConfig,
+    setProtocolMode,
+    guidedProgress,
+    confirmStartInterference,
     isRunning,
     toggleRunning,
     phase,
@@ -226,13 +232,32 @@ export default function App() {
             </div>
           )}
 
+          {/* Protocol Standardization Controls (Guided 2-Phase vs Free) */}
+          <ProtocolPanel
+            protocolConfig={protocolConfig}
+            setProtocolConfig={setProtocolConfig}
+            setProtocolMode={setProtocolMode}
+            guidedProgress={guidedProgress}
+            isRunning={isRunning}
+            onConfirmStartInterference={confirmStartInterference}
+            onReset={clearData}
+            onOpenDashboard={() => setActiveTab('dashboard')}
+            onExportCsv={handleExportCsv}
+            baselineSummary={baselineSummary}
+            interferenceSummary={interferenceSummary}
+          />
+
           {/* Primary Touch-Friendly Action & Phase Controls */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div className="lg:col-span-5 grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={toggleRunning}
-                className={`min-h-[52px] px-4 py-3 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                disabled={
+                  protocolConfig.protocolMode === 'guided' &&
+                  guidedProgress.stage === 'awaiting_d2'
+                }
+                className={`min-h-[52px] px-4 py-3 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                   isRunning
                     ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white'
                     : 'bg-cyan-600 text-white hover:bg-cyan-700 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400'
@@ -246,7 +271,16 @@ export default function App() {
                 ) : (
                   <>
                     <Play className="w-4 h-4" aria-hidden="true" />
-                    <span>Iniciar Teste</span>
+                    <span>
+                      {protocolConfig.protocolMode === 'guided'
+                        ? guidedProgress.stage === 'running_baseline' ||
+                          guidedProgress.stage === 'running_interference'
+                          ? 'Retomar Fase'
+                          : guidedProgress.stage === 'awaiting_d2'
+                            ? 'A aguardar D2'
+                            : 'Iniciar Guiado'
+                        : 'Iniciar Teste'}
+                    </span>
                   </>
                 )}
               </button>
@@ -268,11 +302,17 @@ export default function App() {
             >
               <button
                 type="button"
+                disabled={protocolConfig.protocolMode === 'guided'}
                 onClick={() => switchPhase('SEM_INTERFERENCIA')}
-                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                title={
+                  protocolConfig.protocolMode === 'guided'
+                    ? 'No Modo Guiado a fase avança automaticamente após confirmação.'
+                    : undefined
+                }
+                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer disabled:cursor-default ${
                   phase === 'SEM_INTERFERENCIA'
                     ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60 disabled:opacity-50'
                 }`}
               >
                 <Wifi className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -281,11 +321,17 @@ export default function App() {
 
               <button
                 type="button"
+                disabled={protocolConfig.protocolMode === 'guided'}
                 onClick={() => switchPhase('COM_INTERFERENCIA')}
-                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer ${
+                title={
+                  protocolConfig.protocolMode === 'guided'
+                    ? 'No Modo Guiado a fase avança automaticamente após confirmação.'
+                    : undefined
+                }
+                className={`min-h-[48px] px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer disabled:cursor-default ${
                   phase === 'COM_INTERFERENCIA'
                     ? 'bg-amber-600 text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-900/60 disabled:opacity-50'
                 }`}
               >
                 <Radio className="w-4 h-4 shrink-0" aria-hidden="true" />

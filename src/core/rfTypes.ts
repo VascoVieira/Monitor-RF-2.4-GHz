@@ -86,3 +86,31 @@ export interface Esp32InfoResult {
   rawText?: string;
   errorMessage?: string;
 }
+
+export type ProtocolMode = 'guided' | 'free';
+
+export type ProtocolLimitType = 'time' | 'samples';
+
+export type GuidedStage =
+  | 'idle'
+  | 'running_baseline'
+  | 'awaiting_d2'
+  | 'running_interference'
+  | 'completed';
+
+export interface ProtocolConfig {
+  protocolMode: ProtocolMode;
+  limitType: ProtocolLimitType;
+  targetSeconds: number;
+  targetSamples: number;
+}
+
+export interface GuidedProgress {
+  stage: GuidedStage;
+  elapsedPhaseMs: number;
+  phaseSamplesCount: number;
+  progressPct: number;
+  remainingSeconds: number | null;
+  remainingSamples: number | null;
+}
+
