@@ -59,7 +59,7 @@ O sistema mede em tempo real a degradação de um enlace Wi-Fi de 2,4 GHz causad
 - **Exportação CSV local**: Geração instantânea de ficheiro `.csv` com as colunas:
 
 ```text
-timestamp_iso,seq,fase_experimento,canal_wifi,tx_power_dbm,modo_interferidor,rtt_ms,status,perda_janela_pct,rssi_dbm,rx_count_esp32
+timestamp_iso,seq,fase_experimento,etapa_teste,canal_wifi,tx_power_dbm,modo_interferidor,rtt_ms,status,perda_janela_pct,rssi_dbm,rx_count_esp32
 ```
 
 ---

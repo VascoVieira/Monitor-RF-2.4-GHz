@@ -27,6 +27,8 @@ export interface ProbeSample {
   timestampMs: number;
   timestampIso: string;
   phase: InterferencePhase;
+  stepIndex: number;
+  stageLabel: string;
   wifiChannel: number;
   txPowerDbm: number | null;
   nrfRange: string;
@@ -45,6 +47,7 @@ export interface PhaseTransition {
   timestampMs: number;
   from: InterferencePhase;
   to: InterferencePhase;
+  label?: string;
 }
 
 export interface PhaseSummary {
@@ -106,7 +109,7 @@ export interface Esp32RadioCommandResult {
   errorMessage?: string;
 }
 
-export type ProtocolMode = 'guided' | 'free';
+export type ProtocolMode = 'guided' | 'series' | 'free';
 
 export type ProtocolLimitType = 'time' | 'samples';
 
@@ -122,6 +125,8 @@ export interface ProtocolConfig {
   limitType: ProtocolLimitType;
   targetSeconds: number;
   targetSamples: number;
+  seriesStepCount: number;
+  seriesLabels: string[];
 }
 
 export interface GuidedProgress {
@@ -131,5 +136,16 @@ export interface GuidedProgress {
   progressPct: number;
   remainingSeconds: number | null;
   remainingSamples: number | null;
+  seriesCurrentStep: number;
+  seriesTotalSteps: number;
+  nextStepIndex: number | null;
+  nextStepLabel: string | null;
+}
+
+export interface SeriesStageSummary {
+  stepIndex: number;
+  stageLabel: string;
+  phase: InterferencePhase;
+  summary: PhaseSummary;
 }
 

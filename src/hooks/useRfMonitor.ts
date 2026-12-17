@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   computeLiveMetrics,
   computePhaseSummary,
+  computeSeriesStageSummaries,
   computeWindowLossPct,
 } from '../core/rfMetrics';
 import {
@@ -22,6 +23,7 @@ import {
   ProtocolConfig,
   ProtocolMode,
   RfContext,
+  SeriesStageSummary,
 } from '../core/rfTypes';
 import { getWifiChannelSpec } from '../utils/rfChannels';
 
@@ -50,7 +52,70 @@ const DEFAULT_PROTOCOL: ProtocolConfig = {
   limitType: 'time',
   targetSeconds: 30,
   targetSamples: 200,
+  seriesStepCount: 3,
+  seriesLabels: ['Etapa 1', 'Etapa 2', 'Etapa 3'],
 };
+
+function normalizeSeriesLabels(labels: string[] | undefined, count: number): string[] {
+  const safeCount = Math.max(2, Math.min(12, count));
+  const source = Array.isArray(labels) ? labels : [];
+  return Array.from({ length: safeCount }, (_, idx) => {
+    const existing = source[idx];
+    return typeof existing === 'string' && existing.length > 0
+      ? existing
+      : `Etapa ${idx + 1}`;
+  });
+}
+
+function formatSeriesStepLabel(stepIndex: number, rawLabel?: string): string {
+  const trimmed = (rawLabel ?? '').trim();
+  if (!trimmed || trimmed.toLowerCase() === `etapa ${stepIndex}`) {
+    return `Etapa ${stepIndex}`;
+  }
+  return `Etapa ${stepIndex} · ${trimmed}`;
+}
+
+interface NetworkInformationLike {
+  type?: string;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
+}
+
+function getBrowserConnection(): NetworkInformationLike | undefined {
+  if (typeof navigator === 'undefined') return undefined;
+  return (navigator as Navigator & { connection?: NetworkInformationLike }).connection;
+}
+
+function readBrowserWifiReadiness(): { ok: boolean; reason: string | null } {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      reason:
+        'Wi-Fi desligado ou sem ligação de rede. Ligue o Wi-Fi do telemóvel e associe ao SoftAP do ESP32 antes de executar os testes.',
+    };
+  }
+  const conn = getBrowserConnection();
+  if (conn?.type === 'none') {
+    return {
+      ok: false,
+      reason:
+        'Sem ligação de rede ativa. Ligue o Wi-Fi do telemóvel e associe ao SoftAP do ESP32.',
+    };
+  }
+  if (
+    conn?.type &&
+    conn.type !== 'wifi' &&
+    conn.type !== 'ethernet' &&
+    conn.type !== 'unknown'
+  ) {
+    return {
+      ok: false,
+      reason:
+        'O telemóvel não está ligado por Wi-Fi (rede atual: dados móveis/outra). Ligue o Wi-Fi e associe ao SoftAP do ESP32.',
+    };
+  }
+  return { ok: true, reason: null };
+}
 
 export function useRfMonitor() {
   const [config, setConfig] = useState<ProbeConfig>(() => {
@@ -76,7 +141,16 @@ export function useRfMonitor() {
   const [protocolConfig, setProtocolConfig] = useState<ProtocolConfig>(() => {
     try {
       const saved = localStorage.getItem('rf_monitor_protocol_v1');
-      if (saved) return { ...DEFAULT_PROTOCOL, ...JSON.parse(saved) };
+      if (saved) {
+        const parsed = JSON.parse(saved) as Partial<ProtocolConfig>;
+        const stepCount = Math.max(2, Math.min(12, Number(parsed.seriesStepCount) || 3));
+        return {
+          ...DEFAULT_PROTOCOL,
+          ...parsed,
+          seriesStepCount: stepCount,
+          seriesLabels: normalizeSeriesLabels(parsed.seriesLabels, stepCount),
+        };
+      }
     } catch {
       // ignore storage errors
     }
@@ -86,6 +160,7 @@ export function useRfMonitor() {
   const [isRunning, setIsRunning] = useState(false);
   const [phase, setPhase] = useState<InterferencePhase>('SEM_INTERFERENCIA');
   const [guidedStage, setGuidedStage] = useState<GuidedStage>('idle');
+  const [seriesStepIndex, setSeriesStepIndex] = useState(0);
   const [elapsedDisplayMs, setElapsedDisplayMs] = useState(0);
   const [phaseSamplesDisplay, setPhaseSamplesDisplay] = useState(0);
 
@@ -96,20 +171,31 @@ export function useRfMonitor() {
   const [isTestingInfo, setIsTestingInfo] = useState(false);
   const [isUpdatingPower, setIsUpdatingPower] = useState(false);
   const [isSwitchingChannel, setIsSwitchingChannel] = useState(false);
+  const [isCheckingWifi, setIsCheckingWifi] = useState(false);
+  const [isWifiUnavailable, setIsWifiUnavailable] = useState(
+    () => !readBrowserWifiReadiness().ok
+  );
+  const [wifiGuardError, setWifiGuardError] = useState<string | null>(null);
+  const [connectionDroppedDuringRun, setConnectionDroppedDuringRun] = useState(false);
+  const [loopGeneration, setLoopGeneration] = useState(0);
   const [radioFeedback, setRadioFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   const seqRef = useRef(0);
+  const runEpochRef = useRef(0);
+  const consecutiveFailuresRef = useRef(0);
   const configRef = useRef(config);
   const rfContextRef = useRef(rfContext);
   const protocolConfigRef = useRef(protocolConfig);
   const phaseRef = useRef(phase);
   const guidedStageRef = useRef(guidedStage);
+  const seriesStepIndexRef = useRef(seriesStepIndex);
   const samplesRef = useRef<ProbeSample[]>(samples);
   const isRunningRef = useRef(isRunning);
+  const isCheckingWifiRef = useRef(isCheckingWifi);
   const timerRef = useRef<number | null>(null);
   const channelResumeTimerRef = useRef<number | null>(null);
 
-  // Accurate active-time & sample counters per guided phase
+  // Accurate active-time & sample counters per guided/series phase
   const accumulatedPhaseMsRef = useRef(0);
   const activeRunStartedAtRef = useRef<number | null>(null);
   const phaseSamplesCountRef = useRef(0);
@@ -119,8 +205,10 @@ export function useRfMonitor() {
   protocolConfigRef.current = protocolConfig;
   phaseRef.current = phase;
   guidedStageRef.current = guidedStage;
+  seriesStepIndexRef.current = seriesStepIndex;
   samplesRef.current = samples;
   isRunningRef.current = isRunning;
+  isCheckingWifiRef.current = isCheckingWifi;
 
   useEffect(() => {
     try {
@@ -187,6 +275,64 @@ export function useRfMonitor() {
     []
   );
 
+  // Reactive Wi-Fi / network guard: track drops, but keep active runs executing so heavy interference is measured
+  useEffect(() => {
+    const evaluateConnection = () => {
+      const readiness = readBrowserWifiReadiness();
+      setIsWifiUnavailable(!readiness.ok);
+      if (!readiness.ok) {
+        if (isRunningRef.current) {
+          setConnectionDroppedDuringRun(true);
+          setWifiGuardError(
+            'Ligação Wi-Fi perdida durante o ensaio (interferência próxima/alta potência) — o teste continua a registar perdas. Pode repetir a etapa.'
+          );
+        } else {
+          setWifiGuardError(readiness.reason);
+        }
+      } else {
+        setWifiGuardError(null);
+      }
+    };
+
+    evaluateConnection();
+    window.addEventListener('online', evaluateConnection);
+    window.addEventListener('offline', evaluateConnection);
+    const conn = getBrowserConnection();
+    conn?.addEventListener?.('change', evaluateConnection);
+
+    return () => {
+      window.removeEventListener('online', evaluateConnection);
+      window.removeEventListener('offline', evaluateConnection);
+      conn?.removeEventListener?.('change', evaluateConnection);
+    };
+  }, []);
+
+  const verifyWifiAndEsp32BeforeStart = useCallback(async (): Promise<boolean> => {
+    const readiness = readBrowserWifiReadiness();
+    setIsWifiUnavailable(!readiness.ok);
+    if (!readiness.ok) {
+      setWifiGuardError(readiness.reason);
+      return false;
+    }
+
+    setIsCheckingWifi(true);
+    setWifiGuardError(null);
+    const info = await checkEsp32Info(configRef.current);
+    setInfoStatus(info);
+    setIsCheckingWifi(false);
+
+    if (!info.ok) {
+      setWifiGuardError(
+        `Teste bloqueado: sem ligação Wi-Fi ao ESP32 (${configRef.current.ip}). Ligue o Wi-Fi do telemóvel ao SoftAP e tente novamente.`
+      );
+      return false;
+    }
+
+    syncRadioFromEsp32(info.channel ?? null, info.txPowerDbm ?? null);
+    setWifiGuardError(null);
+    return true;
+  }, [syncRadioFromEsp32]);
+
   const getActiveElapsedMs = useCallback(() => {
     if (activeRunStartedAtRef.current === null) {
       return accumulatedPhaseMsRef.current;
@@ -196,6 +342,7 @@ export function useRfMonitor() {
 
   const finishCurrentGuidedStage = useCallback(() => {
     const stage = guidedStageRef.current;
+    const proto = protocolConfigRef.current;
     if (activeRunStartedAtRef.current !== null) {
       accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
       activeRunStartedAtRef.current = null;
@@ -208,8 +355,16 @@ export function useRfMonitor() {
       guidedStageRef.current = 'awaiting_d2';
       setGuidedStage('awaiting_d2');
     } else if (stage === 'running_interference') {
-      guidedStageRef.current = 'completed';
-      setGuidedStage('completed');
+      if (
+        proto.protocolMode === 'series' &&
+        seriesStepIndexRef.current < proto.seriesStepCount
+      ) {
+        guidedStageRef.current = 'awaiting_d2';
+        setGuidedStage('awaiting_d2');
+      } else {
+        guidedStageRef.current = 'completed';
+        setGuidedStage('completed');
+      }
     }
   }, []);
 
@@ -238,9 +393,12 @@ export function useRfMonitor() {
     []
   );
 
-  // High-resolution timer for guided progress & time-limit completion
+  // High-resolution timer for guided & series progress + time-limit completion
   useEffect(() => {
-    if (!isRunning || protocolConfig.protocolMode !== 'guided') {
+    if (
+      !isRunning ||
+      (protocolConfig.protocolMode !== 'guided' && protocolConfig.protocolMode !== 'series')
+    ) {
       return;
     }
 
@@ -275,9 +433,13 @@ export function useRfMonitor() {
 
     const scheduleNext = async () => {
       if (cancelled || !isRunningRef.current) return;
+      const currentEpoch = runEpochRef.current;
 
       const proto = protocolConfigRef.current;
-      if (proto.protocolMode === 'guided') {
+      const isStandardizedMode =
+        proto.protocolMode === 'guided' || proto.protocolMode === 'series';
+
+      if (isStandardizedMode) {
         if (proto.limitType === 'time' && getActiveElapsedMs() >= proto.targetSeconds * 1000) {
           finishCurrentGuidedStage();
           return;
@@ -298,10 +460,16 @@ export function useRfMonitor() {
 
       const result = await pingEsp32(cfg, currentSeq, t0Ms);
 
-      if (cancelled || !isRunningRef.current) return;
+      if (cancelled || !isRunningRef.current || currentEpoch !== runEpochRef.current) return;
 
       if (result.status === 'OK') {
+        consecutiveFailuresRef.current = 0;
         syncRadioFromEsp32(result.esp32Channel, result.esp32TxPowerDbm);
+      } else {
+        consecutiveFailuresRef.current += 1;
+        if (consecutiveFailuresRef.current >= 3) {
+          setConnectionDroppedDuringRun(true);
+        }
       }
 
       const effectiveChannel = result.esp32Channel ?? ctx.wifiChannel;
@@ -315,11 +483,30 @@ export function useRfMonitor() {
             : ctx.interfererModeActive.trim() || `Fisher-Yates ${ctx.nrfRange}`
           : ctx.interfererModeBaseline.trim() || 'Pausa';
 
+      const currentProto = protocolConfigRef.current;
+      const sampleStepIndex =
+        currentProto.protocolMode === 'series'
+          ? seriesStepIndexRef.current
+          : currentPhase === 'SEM_INTERFERENCIA'
+            ? 0
+            : 1;
+      const sampleStageLabel =
+        currentPhase === 'SEM_INTERFERENCIA'
+          ? 'Baseline'
+          : currentProto.protocolMode === 'series'
+            ? formatSeriesStepLabel(
+                sampleStepIndex,
+                currentProto.seriesLabels[sampleStepIndex - 1]
+              )
+            : 'Com Interferência';
+
       appendSample({
         seq: currentSeq,
         timestampMs: t0Ms,
         timestampIso: new Date(t0Ms).toISOString(),
         phase: currentPhase,
+        stepIndex: sampleStepIndex,
+        stageLabel: sampleStageLabel,
         wifiChannel: effectiveChannel,
         txPowerDbm: effectiveTxPower,
         nrfRange: effectiveChannel !== ctx.wifiChannel ? effectiveSpec.suggestedNrfRange : ctx.nrfRange,
@@ -334,7 +521,10 @@ export function useRfMonitor() {
 
       setLastErrorDetail(result.errorDetail);
 
-      if (protocolConfigRef.current.protocolMode === 'guided') {
+      if (
+        protocolConfigRef.current.protocolMode === 'guided' ||
+        protocolConfigRef.current.protocolMode === 'series'
+      ) {
         phaseSamplesCountRef.current += 1;
         setPhaseSamplesDisplay(phaseSamplesCountRef.current);
 
@@ -363,17 +553,23 @@ export function useRfMonitor() {
         timerRef.current = null;
       }
     };
-  }, [isRunning, appendSample, finishCurrentGuidedStage, getActiveElapsedMs, syncRadioFromEsp32]);
+  }, [
+    isRunning,
+    loopGeneration,
+    appendSample,
+    finishCurrentGuidedStage,
+    getActiveElapsedMs,
+    syncRadioFromEsp32,
+  ]);
 
-  const toggleRunning = useCallback(() => {
-    if (protocolConfigRef.current.protocolMode === 'free') {
-      setIsRunning((prev) => !prev);
-      return;
-    }
+  const toggleRunning = useCallback(async () => {
+    if (isCheckingWifiRef.current) return;
 
-    // Guided mode start / pause / resume
     if (isRunningRef.current) {
-      if (activeRunStartedAtRef.current !== null) {
+      if (
+        protocolConfigRef.current.protocolMode !== 'free' &&
+        activeRunStartedAtRef.current !== null
+      ) {
         accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
         activeRunStartedAtRef.current = null;
         setElapsedDisplayMs(accumulatedPhaseMsRef.current);
@@ -382,19 +578,59 @@ export function useRfMonitor() {
       return;
     }
 
-    const stage = guidedStageRef.current;
-    if (stage === 'awaiting_d2') {
-      // Require explicit D2 confirmation button to advance from pause
+    if (
+      protocolConfigRef.current.protocolMode !== 'free' &&
+      guidedStageRef.current === 'awaiting_d2'
+    ) {
+      // Require explicit confirmation button to advance from pause
       return;
     }
 
+    const proto = protocolConfigRef.current;
+    const isFreshStart =
+      proto.protocolMode === 'free'
+        ? samplesRef.current.length === 0
+        : guidedStageRef.current === 'idle' || guidedStageRef.current === 'completed';
+
+    if (isFreshStart) {
+      const canStart = await verifyWifiAndEsp32BeforeStart();
+      if (!canStart) return;
+    } else {
+      // Resuming mid-test (e.g. after interference pause): only block if explicitly on mobile data
+      const conn = getBrowserConnection();
+      if (
+        conn?.type &&
+        conn.type !== 'wifi' &&
+        conn.type !== 'ethernet' &&
+        conn.type !== 'unknown' &&
+        conn.type !== 'none'
+      ) {
+        setWifiGuardError(
+          'O telemóvel mudou para dados móveis. Ligue novamente ao Wi-Fi do ESP32 para retomar ou repetir.'
+        );
+        return;
+      }
+    }
+
+    if (proto.protocolMode === 'free') {
+      consecutiveFailuresRef.current = 0;
+      setIsRunning(true);
+      return;
+    }
+
+    const stage = guidedStageRef.current;
     if (stage === 'idle' || stage === 'completed') {
       seqRef.current = 0;
+      consecutiveFailuresRef.current = 0;
+      samplesRef.current = [];
       setSamples([]);
       setTransitions([]);
       setLastErrorDetail(null);
+      setConnectionDroppedDuringRun(false);
       phaseRef.current = 'SEM_INTERFERENCIA';
       setPhase('SEM_INTERFERENCIA');
+      seriesStepIndexRef.current = 0;
+      setSeriesStepIndex(0);
       accumulatedPhaseMsRef.current = 0;
       phaseSamplesCountRef.current = 0;
       setElapsedDisplayMs(0);
@@ -407,12 +643,43 @@ export function useRfMonitor() {
     }
 
     // Resume mid-phase
+    consecutiveFailuresRef.current = 0;
     activeRunStartedAtRef.current = performance.now();
     setIsRunning(true);
-  }, []);
+  }, [verifyWifiAndEsp32BeforeStart]);
 
-  const confirmStartInterference = useCallback(() => {
-    if (guidedStageRef.current !== 'awaiting_d2') return;
+  const confirmStartInterference = useCallback(async () => {
+    if (guidedStageRef.current !== 'awaiting_d2' || isCheckingWifiRef.current) return;
+
+    // Only block if explicitly switched to cellular data; allow starting even if close-range interferer already degraded Wi-Fi
+    const conn = getBrowserConnection();
+    if (
+      conn?.type &&
+      conn.type !== 'wifi' &&
+      conn.type !== 'ethernet' &&
+      conn.type !== 'unknown' &&
+      conn.type !== 'none'
+    ) {
+      setWifiGuardError(
+        'O telemóvel está em dados móveis. Ligue o Wi-Fi ao SoftAP do ESP32 antes de iniciar a etapa.'
+      );
+      return;
+    }
+
+    const readiness = readBrowserWifiReadiness();
+    setConnectionDroppedDuringRun(!readiness.ok);
+    setWifiGuardError(
+      !readiness.ok
+        ? 'Ligação Wi-Fi instável ou caída no início da etapa — o ensaio vai continuar e pode repetir a etapa no final.'
+        : null
+    );
+
+    const proto = protocolConfigRef.current;
+    const nextStep = proto.protocolMode === 'series' ? seriesStepIndexRef.current + 1 : 1;
+    const label =
+      proto.protocolMode === 'series'
+        ? formatSeriesStepLabel(nextStep, proto.seriesLabels[nextStep - 1])
+        : 'COM INTERF.';
 
     const currentSeq = seqRef.current;
     const now = Date.now();
@@ -421,11 +688,15 @@ export function useRfMonitor() {
       {
         seq: currentSeq + 1,
         timestampMs: now,
-        from: 'SEM_INTERFERENCIA',
+        from: phaseRef.current,
         to: 'COM_INTERFERENCIA',
+        label,
       },
     ]);
 
+    consecutiveFailuresRef.current = 0;
+    seriesStepIndexRef.current = nextStep;
+    setSeriesStepIndex(nextStep);
     phaseRef.current = 'COM_INTERFERENCIA';
     setPhase('COM_INTERFERENCIA');
     accumulatedPhaseMsRef.current = 0;
@@ -438,8 +709,191 @@ export function useRfMonitor() {
     setIsRunning(true);
   }, []);
 
+  const repeatCurrentOrLastStage = useCallback(() => {
+    const proto = protocolConfigRef.current;
+    runEpochRef.current += 1;
+
+    if (proto.protocolMode === 'free') {
+      seqRef.current = 0;
+      consecutiveFailuresRef.current = 0;
+      samplesRef.current = [];
+      setSamples([]);
+      setTransitions([]);
+      setLastErrorDetail(null);
+      setConnectionDroppedDuringRun(false);
+      setWifiGuardError(null);
+      isRunningRef.current = true;
+      setIsRunning(true);
+      setLoopGeneration((g) => g + 1);
+      return;
+    }
+
+    const stage = guidedStageRef.current;
+    const shouldRepeatBaseline =
+      stage === 'idle' ||
+      stage === 'running_baseline' ||
+      (stage === 'awaiting_d2' && seriesStepIndexRef.current === 0) ||
+      (stage === 'completed' && seriesStepIndexRef.current === 0);
+
+    if (shouldRepeatBaseline) {
+      seqRef.current = 0;
+      consecutiveFailuresRef.current = 0;
+      samplesRef.current = [];
+      setSamples([]);
+      setTransitions([]);
+      setLastErrorDetail(null);
+      setConnectionDroppedDuringRun(false);
+      setWifiGuardError(null);
+      phaseRef.current = 'SEM_INTERFERENCIA';
+      setPhase('SEM_INTERFERENCIA');
+      seriesStepIndexRef.current = 0;
+      setSeriesStepIndex(0);
+      accumulatedPhaseMsRef.current = 0;
+      phaseSamplesCountRef.current = 0;
+      setElapsedDisplayMs(0);
+      setPhaseSamplesDisplay(0);
+      guidedStageRef.current = 'running_baseline';
+      setGuidedStage('running_baseline');
+      activeRunStartedAtRef.current = performance.now();
+      isRunningRef.current = true;
+      setIsRunning(true);
+      setLoopGeneration((g) => g + 1);
+      return;
+    }
+
+    // Repeat current or last interference stage while keeping Baseline and earlier steps
+    const stepToRepeat =
+      proto.protocolMode === 'series'
+        ? Math.max(1, seriesStepIndexRef.current)
+        : 1;
+
+    const remainingSamples = samplesRef.current.filter((s) => s.stepIndex !== stepToRepeat);
+    const maxRemainingSeq =
+      remainingSamples.length > 0 ? remainingSamples[remainingSamples.length - 1].seq : 0;
+    const lastRemainingPhase: InterferencePhase =
+      remainingSamples.length > 0
+        ? remainingSamples[remainingSamples.length - 1].phase
+        : 'SEM_INTERFERENCIA';
+
+    const label =
+      proto.protocolMode === 'series'
+        ? formatSeriesStepLabel(stepToRepeat, proto.seriesLabels[stepToRepeat - 1])
+        : 'COM INTERF.';
+
+    samplesRef.current = remainingSamples;
+    setSamples(remainingSamples);
+    seqRef.current = maxRemainingSeq;
+
+    const now = Date.now();
+    setTransitions((prev) => [
+      ...prev.filter((t) => t.seq <= maxRemainingSeq),
+      {
+        seq: maxRemainingSeq + 1,
+        timestampMs: now,
+        from: lastRemainingPhase,
+        to: 'COM_INTERFERENCIA',
+        label,
+      },
+    ]);
+
+    consecutiveFailuresRef.current = 0;
+    setLastErrorDetail(null);
+    setConnectionDroppedDuringRun(false);
+    setWifiGuardError(null);
+    seriesStepIndexRef.current = stepToRepeat;
+    setSeriesStepIndex(stepToRepeat);
+    phaseRef.current = 'COM_INTERFERENCIA';
+    setPhase('COM_INTERFERENCIA');
+    accumulatedPhaseMsRef.current = 0;
+    phaseSamplesCountRef.current = 0;
+    setElapsedDisplayMs(0);
+    setPhaseSamplesDisplay(0);
+    guidedStageRef.current = 'running_interference';
+    setGuidedStage('running_interference');
+    activeRunStartedAtRef.current = performance.now();
+    isRunningRef.current = true;
+    setIsRunning(true);
+    setLoopGeneration((g) => g + 1);
+  }, []);
+
+  const repeatFullTest = useCallback(async () => {
+    const canStart = await verifyWifiAndEsp32BeforeStart();
+    if (!canStart) return;
+
+    runEpochRef.current += 1;
+    seqRef.current = 0;
+    consecutiveFailuresRef.current = 0;
+    samplesRef.current = [];
+    setSamples([]);
+    setTransitions([]);
+    setLastErrorDetail(null);
+    setConnectionDroppedDuringRun(false);
+    setWifiGuardError(null);
+
+    if (protocolConfigRef.current.protocolMode === 'free') {
+      isRunningRef.current = true;
+      setIsRunning(true);
+      setLoopGeneration((g) => g + 1);
+      return;
+    }
+
+    phaseRef.current = 'SEM_INTERFERENCIA';
+    setPhase('SEM_INTERFERENCIA');
+    seriesStepIndexRef.current = 0;
+    setSeriesStepIndex(0);
+    accumulatedPhaseMsRef.current = 0;
+    phaseSamplesCountRef.current = 0;
+    setElapsedDisplayMs(0);
+    setPhaseSamplesDisplay(0);
+    guidedStageRef.current = 'running_baseline';
+    setGuidedStage('running_baseline');
+    activeRunStartedAtRef.current = performance.now();
+    isRunningRef.current = true;
+    setIsRunning(true);
+    setLoopGeneration((g) => g + 1);
+  }, [verifyWifiAndEsp32BeforeStart]);
+
+  const finishSeriesEarly = useCallback(() => {
+    if (
+      protocolConfigRef.current.protocolMode === 'series' &&
+      guidedStageRef.current === 'awaiting_d2' &&
+      seriesStepIndexRef.current >= 1
+    ) {
+      guidedStageRef.current = 'completed';
+      setGuidedStage('completed');
+    }
+  }, []);
+
+  const setSeriesStepCount = useCallback((count: number) => {
+    const minAllowed =
+      protocolConfigRef.current.protocolMode === 'series' &&
+      guidedStageRef.current !== 'idle' &&
+      guidedStageRef.current !== 'completed'
+        ? Math.max(2, seriesStepIndexRef.current)
+        : 2;
+    const clamped = Math.max(minAllowed, Math.min(12, Math.round(count) || 3));
+    setProtocolConfig((prev) => ({
+      ...prev,
+      seriesStepCount: clamped,
+      seriesLabels: normalizeSeriesLabels(prev.seriesLabels, clamped),
+    }));
+  }, []);
+
+  const setSeriesLabel = useCallback((index: number, label: string) => {
+    setProtocolConfig((prev) => {
+      const nextLabels = normalizeSeriesLabels(prev.seriesLabels, prev.seriesStepCount);
+      if (index >= 0 && index < nextLabels.length) {
+        nextLabels[index] = label;
+      }
+      return {
+        ...prev,
+        seriesLabels: nextLabels,
+      };
+    });
+  }, []);
+
   const switchPhase = useCallback((nextPhase: InterferencePhase) => {
-    if (protocolConfigRef.current.protocolMode === 'guided') {
+    if (protocolConfigRef.current.protocolMode !== 'free') {
       return;
     }
     if (nextPhase === phaseRef.current) return;
@@ -462,6 +916,7 @@ export function useRfMonitor() {
 
   const setProtocolMode = useCallback((mode: ProtocolMode) => {
     if (mode === protocolConfigRef.current.protocolMode) return;
+    runEpochRef.current += 1;
     if (isRunningRef.current) {
       if (activeRunStartedAtRef.current !== null) {
         accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
@@ -472,14 +927,19 @@ export function useRfMonitor() {
     }
     guidedStageRef.current = 'idle';
     setGuidedStage('idle');
+    seriesStepIndexRef.current = 0;
+    setSeriesStepIndex(0);
     accumulatedPhaseMsRef.current = 0;
     phaseSamplesCountRef.current = 0;
+    consecutiveFailuresRef.current = 0;
+    setConnectionDroppedDuringRun(false);
     setElapsedDisplayMs(0);
     setPhaseSamplesDisplay(0);
     setProtocolConfig((prev) => ({ ...prev, protocolMode: mode }));
   }, []);
 
   const clearData = useCallback(() => {
+    runEpochRef.current += 1;
     if (channelResumeTimerRef.current !== null) {
       window.clearTimeout(channelResumeTimerRef.current);
       channelResumeTimerRef.current = null;
@@ -496,10 +956,16 @@ export function useRfMonitor() {
     setPhaseSamplesDisplay(0);
     guidedStageRef.current = 'idle';
     setGuidedStage('idle');
+    seriesStepIndexRef.current = 0;
+    setSeriesStepIndex(0);
     seqRef.current = 0;
+    consecutiveFailuresRef.current = 0;
+    samplesRef.current = [];
     setSamples([]);
     setTransitions([]);
     setLastErrorDetail(null);
+    setConnectionDroppedDuringRun(false);
+    setWifiGuardError(readBrowserWifiReadiness().reason);
   }, []);
 
   const testInfoEndpoint = useCallback(async () => {
@@ -508,6 +974,7 @@ export function useRfMonitor() {
     setInfoStatus(res);
     if (res.ok) {
       syncRadioFromEsp32(res.channel ?? null, res.txPowerDbm ?? null);
+      setWifiGuardError(null);
     }
     setIsTestingInfo(false);
   }, [syncRadioFromEsp32]);
@@ -632,6 +1099,18 @@ export function useRfMonitor() {
       }
     }
 
+    const isSeries = protocolConfig.protocolMode === 'series';
+    const nextIdx =
+      guidedStage === 'awaiting_d2'
+        ? isSeries
+          ? seriesStepIndex + 1
+          : 1
+        : null;
+    const nextLbl =
+      nextIdx !== null && isSeries
+        ? formatSeriesStepLabel(nextIdx, protocolConfig.seriesLabels[nextIdx - 1])
+        : null;
+
     return {
       stage: guidedStage,
       elapsedPhaseMs: elapsedDisplayMs,
@@ -639,8 +1118,12 @@ export function useRfMonitor() {
       progressPct,
       remainingSeconds,
       remainingSamples,
+      seriesCurrentStep: seriesStepIndex,
+      seriesTotalSteps: isSeries ? protocolConfig.seriesStepCount : 1,
+      nextStepIndex: nextIdx,
+      nextStepLabel: nextLbl,
     };
-  }, [guidedStage, elapsedDisplayMs, phaseSamplesDisplay, protocolConfig]);
+  }, [guidedStage, elapsedDisplayMs, phaseSamplesDisplay, protocolConfig, seriesStepIndex]);
 
   const liveMetrics: LiveMetrics = useMemo(
     () => computeLiveMetrics(samples, config.intervalMs, isRunning, lastErrorDetail),
@@ -657,6 +1140,11 @@ export function useRfMonitor() {
     [samples, config.intervalMs]
   );
 
+  const seriesSummaries: SeriesStageSummary[] = useMemo(
+    () => computeSeriesStageSummaries(samples, config.intervalMs),
+    [samples, config.intervalMs]
+  );
+
   return {
     config,
     setConfig,
@@ -665,8 +1153,13 @@ export function useRfMonitor() {
     protocolConfig,
     setProtocolConfig,
     setProtocolMode,
+    setSeriesStepCount,
+    setSeriesLabel,
     guidedProgress,
     confirmStartInterference,
+    finishSeriesEarly,
+    repeatCurrentOrLastStage,
+    repeatFullTest,
     isRunning,
     toggleRunning,
     phase,
@@ -677,6 +1170,7 @@ export function useRfMonitor() {
     liveMetrics,
     baselineSummary,
     interferenceSummary,
+    seriesSummaries,
     infoStatus,
     isTestingInfo,
     testInfoEndpoint,
@@ -684,6 +1178,10 @@ export function useRfMonitor() {
     applyEsp32Channel,
     isUpdatingPower,
     isSwitchingChannel,
+    isCheckingWifi,
+    isWifiUnavailable,
+    wifiGuardError,
+    connectionDroppedDuringRun,
     radioFeedback,
   };
 }

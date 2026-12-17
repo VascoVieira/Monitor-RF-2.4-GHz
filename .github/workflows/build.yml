@@ -61,6 +61,22 @@ jobs:
           if [ ! -d "android" ]; then
             npx cap add android
           fi
+          mkdir -p android/app/src/main/java/pt/rfmonitor/esp32
+          cp scripts/android/WifiScannerPlugin.java android/app/src/main/java/pt/rfmonitor/esp32/WifiScannerPlugin.java
+          cat << 'EOF' > android/app/src/main/java/pt/rfmonitor/esp32/MainActivity.java
+          package pt.rfmonitor.esp32;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(WifiScannerPlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          EOF
           node -e '
             const fs = require("fs");
             const manifestPath = "android/app/src/main/AndroidManifest.xml";
@@ -68,11 +84,20 @@ jobs:
             if (!xml.includes("usesCleartextTraffic")) {
               xml = xml.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"");
             }
-            if (!xml.includes("WRITE_EXTERNAL_STORAGE")) {
-              xml = xml.replace(
-                "<application",
-                "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />\n    <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />\n    <application"
-              );
+            const perms = [
+              "<uses-permission android:name=\"android.permission.ACCESS_WIFI_STATE\" />",
+              "<uses-permission android:name=\"android.permission.CHANGE_WIFI_STATE\" />",
+              "<uses-permission android:name=\"android.permission.ACCESS_COARSE_LOCATION\" />",
+              "<uses-permission android:name=\"android.permission.ACCESS_FINE_LOCATION\" />",
+              "<uses-permission android:name=\"android.permission.NEARBY_WIFI_DEVICES\" />",
+              "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
+              "<uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />"
+            ];
+            for (const p of perms) {
+              const nameMatch = p.match(/android:name=\"([^\"]+)\"/);
+              if (nameMatch && !xml.includes(nameMatch[1])) {
+                xml = xml.replace("<application", p + "\n    <application");
+              }
             }
             fs.writeFileSync(manifestPath, xml, "utf8");
           '

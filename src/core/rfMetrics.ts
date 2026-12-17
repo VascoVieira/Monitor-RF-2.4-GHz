@@ -4,14 +4,13 @@ import {
   PacketStatus,
   PhaseSummary,
   ProbeSample,
+  SeriesStageSummary,
 } from './rfTypes';
 
-export function computePhaseSummary(
-  samples: ProbeSample[],
-  phase: InterferencePhase,
+export function summarizeSampleSlice(
+  filtered: ProbeSample[],
   intervalMs: number
 ): PhaseSummary {
-  const filtered = samples.filter((s) => s.phase === phase);
   const total = filtered.length;
   if (total === 0) {
     return {
@@ -101,6 +100,55 @@ export function computePhaseSummary(
     jitterMs,
     packetsPerSec,
   };
+}
+
+export function computePhaseSummary(
+  samples: ProbeSample[],
+  phase: InterferencePhase,
+  intervalMs: number
+): PhaseSummary {
+  return summarizeSampleSlice(
+    samples.filter((s) => s.phase === phase),
+    intervalMs
+  );
+}
+
+export function computeSeriesStageSummaries(
+  samples: ProbeSample[],
+  intervalMs: number
+): SeriesStageSummary[] {
+  if (samples.length === 0) return [];
+
+  const groups = new Map<
+    number,
+    { stepIndex: number; stageLabel: string; phase: InterferencePhase; items: ProbeSample[] }
+  >();
+
+  for (const s of samples) {
+    const idx = s.stepIndex ?? (s.phase === 'SEM_INTERFERENCIA' ? 0 : 1);
+    const existing = groups.get(idx);
+    if (existing) {
+      existing.items.push(s);
+      existing.stageLabel = s.stageLabel || existing.stageLabel;
+    } else {
+      groups.set(idx, {
+        stepIndex: idx,
+        stageLabel:
+          s.stageLabel || (idx === 0 ? 'Baseline' : `Etapa ${idx}`),
+        phase: s.phase,
+        items: [s],
+      });
+    }
+  }
+
+  return Array.from(groups.values())
+    .sort((a, b) => a.stepIndex - b.stepIndex)
+    .map((g) => ({
+      stepIndex: g.stepIndex,
+      stageLabel: g.stageLabel,
+      phase: g.phase,
+      summary: summarizeSampleSlice(g.items, intervalMs),
+    }));
 }
 
 export function computeWindowLossPct(

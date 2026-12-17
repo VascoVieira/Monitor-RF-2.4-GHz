@@ -54,13 +54,13 @@ export const RecentPacketsTable: React.FC<RecentPacketsTableProps> = ({ samples 
                     {s.timestampIso.slice(11, 23)}
                   </td>
                   <td
-                    className={`py-2 px-3 ${
+                    className={`py-2 px-3 whitespace-nowrap ${
                       s.phase === 'COM_INTERFERENCIA'
                         ? 'text-amber-700 dark:text-amber-400'
                         : 'text-slate-600 dark:text-slate-300'
                     }`}
                   >
-                    {s.phase === 'COM_INTERFERENCIA' ? 'COM INTERF.' : 'BASELINE'}
+                    {s.stageLabel || (s.phase === 'COM_INTERFERENCIA' ? 'COM INTERF.' : 'BASELINE')}
                   </td>
                   <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     ch{s.wifiChannel} · {s.txPowerDbm !== null ? `${s.txPowerDbm} dBm` : '—'}

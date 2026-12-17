@@ -244,9 +244,7 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
           <div className="font-mono tabular-nums text-xs text-slate-800 dark:text-slate-200 flex flex-wrap items-center gap-2">
             <span>seq #{hoveredSample.seq}</span>
             <span aria-hidden="true">·</span>
-            <span>
-              {hoveredSample.phase === 'COM_INTERFERENCIA' ? 'COM INTERFERÊNCIA' : 'BASELINE'}
-            </span>
+            <span>{hoveredSample.stageLabel}</span>
             <span aria-hidden="true">·</span>
             <span
               className={
@@ -378,7 +376,11 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
                       : 'fill-emerald-700 dark:fill-emerald-300'
                   }`}
                 >
-                  {tr.to === 'COM_INTERFERENCIA' ? '▶ COM INTERF.' : '▶ BASELINE'}
+                  {tr.label
+                    ? `▶ ${tr.label}`
+                    : tr.to === 'COM_INTERFERENCIA'
+                      ? '▶ COM INTERF.'
+                      : '▶ BASELINE'}
                 </text>
               </g>
             ))}
