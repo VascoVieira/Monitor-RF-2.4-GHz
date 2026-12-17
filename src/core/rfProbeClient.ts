@@ -1,10 +1,21 @@
-import { Esp32InfoResult, PacketStatus, ProbeConfig } from './rfTypes';
+import {
+  Esp32InfoResult,
+  Esp32RadioCommandResult,
+  PacketStatus,
+  ProbeConfig,
+} from './rfTypes';
+
+export const ESP32_TX_POWER_LEVELS_DBM = [
+  -1, 2, 5, 7, 8.5, 11, 13, 15, 17, 18.5, 19.5,
+] as const;
 
 export interface PingResult {
   status: PacketStatus;
   rttMs: number | null;
   rxCountEsp32: number | null;
   esp32RssiDbm: number | null;
+  esp32Channel: number | null;
+  esp32TxPowerDbm: number | null;
   payloadBytes: number;
   errorDetail: string | null;
 }
@@ -44,6 +55,32 @@ function extractRssiDbm(parsed: Record<string, unknown>): number | null {
   return null;
 }
 
+function extractChannel(parsed: Record<string, unknown>): number | null {
+  const raw = parsed.ch ?? parsed.channel;
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : NaN;
+  if (Number.isInteger(n) && n >= 1 && n <= 13) return n;
+  return null;
+}
+
+function extractTxPower(parsed: Record<string, unknown>): {
+  dbm: number | null;
+  text: string | undefined;
+} {
+  const raw = parsed.tx_power ?? parsed.tx_power_dbm ?? parsed.txPower;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { dbm: raw, text: `${raw} dBm` };
+  }
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const match = raw.match(/-?\d+(?:\.\d+)?/);
+    const dbm = match ? Number(match[0]) : null;
+    return {
+      dbm: dbm !== null && Number.isFinite(dbm) ? dbm : null,
+      text: raw.trim(),
+    };
+  }
+  return { dbm: null, text: undefined };
+}
+
 export async function pingEsp32(
   config: ProbeConfig,
   seq: number,
@@ -71,6 +108,8 @@ export async function pingEsp32(
         rttMs,
         rxCountEsp32: null,
         esp32RssiDbm: null,
+        esp32Channel: null,
+        esp32TxPowerDbm: null,
         payloadBytes: reqBytes + 64,
         errorDetail: null,
       };
@@ -82,6 +121,8 @@ export async function pingEsp32(
         rttMs: null,
         rxCountEsp32: null,
         esp32RssiDbm: null,
+        esp32Channel: null,
+        esp32TxPowerDbm: null,
         payloadBytes: 0,
         errorDetail: `HTTP ${response.status} em ${config.ip}`,
       };
@@ -92,6 +133,8 @@ export async function pingEsp32(
     let seqMatches = true;
     let rxCountEsp32: number | null = null;
     let esp32RssiDbm: number | null = null;
+    let esp32Channel: number | null = null;
+    let esp32TxPowerDbm: number | null = null;
 
     if (text.trim().startsWith('{')) {
       try {
@@ -101,6 +144,8 @@ export async function pingEsp32(
         }
         rxCountEsp32 = extractRxCount(parsed);
         esp32RssiDbm = extractRssiDbm(parsed);
+        esp32Channel = extractChannel(parsed);
+        esp32TxPowerDbm = extractTxPower(parsed).dbm;
       } catch {
         // Non-JSON payload still valid if HTTP 200
       }
@@ -112,6 +157,8 @@ export async function pingEsp32(
         rttMs: null,
         rxCountEsp32,
         esp32RssiDbm,
+        esp32Channel,
+        esp32TxPowerDbm,
         payloadBytes: 0,
         errorDetail: `Sequência divergente na resposta do ESP32 (esperado seq=${seq}).`,
       };
@@ -122,6 +169,8 @@ export async function pingEsp32(
       rttMs,
       rxCountEsp32,
       esp32RssiDbm,
+      esp32Channel,
+      esp32TxPowerDbm,
       payloadBytes: reqBytes + respBytes,
       errorDetail: null,
     };
@@ -134,6 +183,8 @@ export async function pingEsp32(
         rttMs: null,
         rxCountEsp32: null,
         esp32RssiDbm: null,
+        esp32Channel: null,
+        esp32TxPowerDbm: null,
         payloadBytes: 0,
         errorDetail: null,
       };
@@ -146,6 +197,8 @@ export async function pingEsp32(
       rttMs: null,
       rxCountEsp32: null,
       esp32RssiDbm: null,
+      esp32Channel: null,
+      esp32TxPowerDbm: null,
       payloadBytes: 0,
       errorDetail: isHttpsPage
         ? 'Pedido bloqueado ou inacessível a partir de HTTPS (Mixed Content). Abra a aplicação por HTTP na rede local ou use o APK instalado.'
@@ -159,7 +212,7 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
   const controller = new AbortController();
   const timeoutHandle = globalThis.setTimeout(
     () => controller.abort(),
-    Math.max(800, config.timeoutMs)
+    Math.max(1000, config.timeoutMs)
   );
   const perfStart = performance.now();
 
@@ -192,13 +245,19 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
     const text = await response.text();
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
+      const tx = extractTxPower(parsed);
       return {
         ok: true,
         rttMs,
-        channel: typeof parsed.channel === 'number' ? parsed.channel : undefined,
+        ssid: typeof parsed.ssid === 'string' ? parsed.ssid : undefined,
+        channel: extractChannel(parsed) ?? undefined,
+        band: typeof parsed.band === 'string' ? parsed.band : undefined,
+        ip: typeof parsed.ip === 'string' ? parsed.ip : undefined,
         stations: typeof parsed.stations === 'number' ? parsed.stations : undefined,
         rxCount: extractRxCount(parsed) ?? undefined,
         rssiDbm: extractRssiDbm(parsed) ?? undefined,
+        txPowerDbm: tx.dbm ?? undefined,
+        txPowerText: tx.text,
         uptimeMs: typeof parsed.uptime_ms === 'number' ? parsed.uptime_ms : undefined,
         rawText: text,
       };
@@ -223,6 +282,128 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
         : isHttpsPage
           ? 'Bloqueado por HTTPS (Mixed Content) ou ESP32 fora de alcance.'
           : `Não foi possível alcançar ${url}.`,
+    };
+  }
+}
+
+export async function setEsp32TxPower(
+  config: ProbeConfig,
+  dbm: number
+): Promise<Esp32RadioCommandResult> {
+  const url = `${buildBaseUrl(config)}/power?dbm=${encodeURIComponent(String(dbm))}`;
+  const controller = new AbortController();
+  const timeoutHandle = globalThis.setTimeout(
+    () => controller.abort(),
+    Math.max(1200, config.timeoutMs)
+  );
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      mode: config.httpMode === 'no-cors' ? 'no-cors' : 'cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    globalThis.clearTimeout(timeoutHandle);
+
+    if (config.httpMode === 'no-cors') {
+      return { ok: true, txPowerDbm: dbm, txPowerText: `${dbm} dBm` };
+    }
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // ignore
+    }
+
+    if (!response.ok || parsed.ok === false) {
+      return {
+        ok: false,
+        errorMessage:
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : `HTTP ${response.status} ao alterar potência TX`,
+      };
+    }
+
+    const tx = extractTxPower(parsed);
+    return {
+      ok: true,
+      channel: extractChannel(parsed) ?? undefined,
+      txPowerDbm: tx.dbm ?? dbm,
+      txPowerText: tx.text ?? `${dbm} dBm`,
+    };
+  } catch (err) {
+    globalThis.clearTimeout(timeoutHandle);
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorMessage: isAbort
+        ? 'Timeout ao enviar /power ao ESP32.'
+        : `Falha ao contactar ${url}.`,
+    };
+  }
+}
+
+export async function setEsp32Channel(
+  config: ProbeConfig,
+  channel: number
+): Promise<Esp32RadioCommandResult> {
+  const url = `${buildBaseUrl(config)}/channel?ch=${encodeURIComponent(String(channel))}`;
+  const controller = new AbortController();
+  const timeoutHandle = globalThis.setTimeout(
+    () => controller.abort(),
+    Math.max(1500, config.timeoutMs)
+  );
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      mode: config.httpMode === 'no-cors' ? 'no-cors' : 'cors',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    globalThis.clearTimeout(timeoutHandle);
+
+    if (config.httpMode === 'no-cors') {
+      return { ok: true, channel };
+    }
+
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // ignore
+    }
+
+    if (!response.ok || parsed.ok === false) {
+      return {
+        ok: false,
+        errorMessage:
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : `HTTP ${response.status} ao alterar canal Wi-Fi`,
+      };
+    }
+
+    const tx = extractTxPower(parsed);
+    return {
+      ok: true,
+      channel: extractChannel(parsed) ?? channel,
+      txPowerDbm: tx.dbm ?? undefined,
+      txPowerText: tx.text,
+    };
+  } catch (err) {
+    globalThis.clearTimeout(timeoutHandle);
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    return {
+      ok: false,
+      errorMessage: isAbort
+        ? 'Timeout ao enviar /channel ao ESP32 (o telemóvel pode estar a reassociar ao novo canal).'
+        : `Falha ao contactar ${url}.`,
     };
   }
 }

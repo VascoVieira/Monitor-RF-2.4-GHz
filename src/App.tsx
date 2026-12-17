@@ -20,6 +20,7 @@ import { SignalStrengthMeter } from './components/SignalStrengthMeter';
 import { SpectralOverlapBar } from './components/SpectralOverlapBar';
 import { TelemetryChart } from './components/TelemetryChart';
 import { downloadCsvFile } from './core/rfCsv';
+import { ESP32_TX_POWER_LEVELS_DBM } from './core/rfProbeClient';
 import { HttpFetchMode } from './core/rfTypes';
 import { useRfMonitor } from './hooks/useRfMonitor';
 import { getWifiChannelSpec, WIFI_CHANNELS_24GHZ } from './utils/rfChannels';
@@ -50,9 +51,24 @@ export default function App() {
     infoStatus,
     isTestingInfo,
     testInfoEndpoint,
+    applyEsp32TxPower,
+    applyEsp32Channel,
+    isUpdatingPower,
+    isSwitchingChannel,
+    radioFeedback,
   } = useRfMonitor();
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('monitor');
+  const [selectedRemotePower, setSelectedRemotePower] = useState<number>(rfContext.txPowerDbm);
+  const [selectedRemoteChannel, setSelectedRemoteChannel] = useState<number>(rfContext.wifiChannel);
+
+  useEffect(() => {
+    setSelectedRemotePower(rfContext.txPowerDbm);
+  }, [rfContext.txPowerDbm]);
+
+  useEffect(() => {
+    setSelectedRemoteChannel(rfContext.wifiChannel);
+  }, [rfContext.wifiChannel]);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -93,19 +109,31 @@ export default function App() {
 
   const activeSpec = getWifiChannelSpec(rfContext.wifiChannel);
 
-  const rssiSource: 'esp32-ping' | 'esp32-info' | 'manual' =
+  const rssiSource: 'esp32-ping' | 'esp32-info' | 'none' =
     liveMetrics.latestEsp32RssiDbm !== null
       ? 'esp32-ping'
       : infoStatus?.ok && infoStatus.rssiDbm !== undefined
         ? 'esp32-info'
-        : 'manual';
+        : 'none';
 
-  const effectiveRssiDbm =
+  const effectiveRssiDbm: number | null =
     rssiSource === 'esp32-ping'
-      ? liveMetrics.latestEsp32RssiDbm!
+      ? liveMetrics.latestEsp32RssiDbm
       : rssiSource === 'esp32-info'
-        ? infoStatus!.rssiDbm!
-        : rfContext.rssiDbm;
+        ? infoStatus?.rssiDbm ?? null
+        : null;
+
+  const effectiveTxPowerDbm =
+    liveMetrics.latestEsp32TxPowerDbm ??
+    (infoStatus?.ok ? infoStatus.txPowerDbm : undefined) ??
+    rfContext.txPowerDbm;
+
+  const effectiveEsp32Channel =
+    liveMetrics.latestEsp32Channel ??
+    (infoStatus?.ok ? infoStatus.channel : undefined) ??
+    activeSpec.channel;
+
+  const effectiveSpec = getWifiChannelSpec(effectiveEsp32Channel);
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0B0E17] text-slate-900 dark:text-slate-100">
@@ -195,10 +223,14 @@ export default function App() {
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
-                  Canal Wi-Fi {activeSpec.channel} ({activeSpec.centerMhz} MHz)
+                  Canal Wi-Fi {effectiveSpec.channel} ({effectiveSpec.centerMhz} MHz)
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">RSSI {effectiveRssiDbm} dBm</span>
+                <span className="font-mono tabular-nums">TX {effectiveTxPowerDbm} dBm</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  RSSI {effectiveRssiDbm !== null ? `${effectiveRssiDbm} dBm` : '—'}
+                </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
                 Estação de Medição ESP32 SoftAP vs. nRF24L01+ (Fisher-Yates)
@@ -209,7 +241,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={testInfoEndpoint}
-                disabled={isTestingInfo}
+                disabled={isTestingInfo || isSwitchingChannel}
                 className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {isTestingInfo ? 'A testar /info…' : 'Testar /info'}
@@ -237,7 +269,10 @@ export default function App() {
               {infoStatus.ok ? (
                 <span>
                   /info OK ({infoStatus.rttMs?.toFixed(1)} ms)
+                  {infoStatus.ssid ? ` · SSID: ${infoStatus.ssid}` : ''}
+                  {infoStatus.band ? ` (${infoStatus.band})` : ''}
                   {infoStatus.channel !== undefined ? ` · Canal AP: ${infoStatus.channel}` : ''}
+                  {infoStatus.txPowerText ? ` · TX: ${infoStatus.txPowerText}` : ''}
                   {infoStatus.stations !== undefined ? ` · Estações: ${infoStatus.stations}` : ''}
                   {infoStatus.rxCount !== undefined ? ` · rx_count: ${infoStatus.rxCount}` : ''}
                   {infoStatus.rssiDbm !== undefined ? ` · rssi: ${infoStatus.rssiDbm} dBm` : ''}
@@ -247,6 +282,84 @@ export default function App() {
               )}
             </div>
           )}
+
+          {/* Remote ESP32 Radio Controls (/power & /channel) */}
+          <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Controlo Remoto do Rádio ESP32
+              </div>
+              <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                Estado sincronizado: Canal {effectiveSpec.channel} ({effectiveSpec.centerMhz} MHz) · TX {effectiveTxPowerDbm} dBm
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="flex items-stretch gap-2">
+                <label className="flex-1">
+                  <span className="sr-only">Potência TX do ESP32 (dBm)</span>
+                  <select
+                    value={selectedRemotePower}
+                    onChange={(e) => setSelectedRemotePower(Number(e.target.value))}
+                    disabled={isUpdatingPower || isSwitchingChannel}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50"
+                  >
+                    {ESP32_TX_POWER_LEVELS_DBM.map((dbm) => (
+                      <option key={dbm} value={dbm}>
+                        Potência TX: {dbm} dBm
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => applyEsp32TxPower(selectedRemotePower)}
+                  disabled={isUpdatingPower || isSwitchingChannel}
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {isUpdatingPower ? 'A aplicar…' : 'Aplicar /power'}
+                </button>
+              </div>
+
+              <div className="flex items-stretch gap-2">
+                <label className="flex-1">
+                  <span className="sr-only">Canal Wi-Fi do ESP32</span>
+                  <select
+                    value={selectedRemoteChannel}
+                    onChange={(e) => setSelectedRemoteChannel(Number(e.target.value))}
+                    disabled={isSwitchingChannel || isUpdatingPower}
+                    className="w-full min-h-[44px] px-3 py-2 text-xs sm:text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500 disabled:opacity-50"
+                  >
+                    {WIFI_CHANNELS_24GHZ.map((c) => (
+                      <option key={c.channel} value={c.channel}>
+                        Canal {c.channel} ({c.centerMhz} MHz) · nRF {c.suggestedNrfRange}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => applyEsp32Channel(selectedRemoteChannel)}
+                  disabled={isSwitchingChannel || isUpdatingPower}
+                  className="min-h-[44px] px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {isSwitchingChannel ? 'A reassociar…' : 'Aplicar /channel'}
+                </button>
+              </div>
+            </div>
+
+            {radioFeedback && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-xs font-mono ${
+                  radioFeedback.ok
+                    ? 'bg-cyan-50 dark:bg-cyan-950/30 border-cyan-200 dark:border-cyan-800 text-cyan-900 dark:text-cyan-200'
+                    : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                }`}
+              >
+                {radioFeedback.message}
+              </div>
+            )}
+          </div>
 
           {/* Protocol Standardization Controls (Guided 2-Phase vs Free) */}
           <ProtocolPanel
@@ -270,8 +383,9 @@ export default function App() {
                 type="button"
                 onClick={toggleRunning}
                 disabled={
-                  protocolConfig.protocolMode === 'guided' &&
-                  guidedProgress.stage === 'awaiting_d2'
+                  isSwitchingChannel ||
+                  (protocolConfig.protocolMode === 'guided' &&
+                    guidedProgress.stage === 'awaiting_d2')
                 }
                 className={`min-h-[52px] px-4 py-3 rounded-xl font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                   isRunning
@@ -288,14 +402,16 @@ export default function App() {
                   <>
                     <Play className="w-4 h-4" aria-hidden="true" />
                     <span>
-                      {protocolConfig.protocolMode === 'guided'
-                        ? guidedProgress.stage === 'running_baseline' ||
-                          guidedProgress.stage === 'running_interference'
-                          ? 'Retomar Fase'
-                          : guidedProgress.stage === 'awaiting_d2'
-                            ? 'A aguardar D2'
-                            : 'Iniciar Guiado'
-                        : 'Iniciar Teste'}
+                      {isSwitchingChannel
+                        ? 'A reassociar canal…'
+                        : protocolConfig.protocolMode === 'guided'
+                          ? guidedProgress.stage === 'running_baseline' ||
+                            guidedProgress.stage === 'running_interference'
+                            ? 'Retomar Fase'
+                            : guidedProgress.stage === 'awaiting_d2'
+                              ? 'A aguardar D2'
+                              : 'Iniciar Guiado'
+                          : 'Iniciar Teste'}
                     </span>
                   </>
                 )}
@@ -410,9 +526,6 @@ export default function App() {
             rssiSource={rssiSource}
             wifiChannel={activeSpec.channel}
             centerMhz={activeSpec.centerMhz}
-            onManualRssiChange={(nextDbm) =>
-              setRfContext((prev) => ({ ...prev, rssiDbm: nextDbm }))
-            }
           />
         ) : (
           <>
@@ -487,15 +600,12 @@ export default function App() {
           </div>
         </section>
 
-        {/* Live Signal Strength Meter */}
+        {/* Live Real Wi-Fi Signal Strength Meter */}
         <SignalStrengthMeter
           rssiDbm={effectiveRssiDbm}
           source={rssiSource}
           wifiChannel={activeSpec.channel}
           centerMhz={activeSpec.centerMhz}
-          onManualChange={(nextDbm) =>
-            setRfContext((prev) => ({ ...prev, rssiDbm: nextDbm }))
-          }
           compact
         />
 
@@ -670,7 +780,7 @@ export default function App() {
 
             <div className="space-y-4">
               <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 border-b border-slate-100 dark:border-slate-800 pb-2">
-                Canal Wi-Fi, Interferidor nRF24L01+ e RSSI Manual
+                Canal Wi-Fi e Interferidor nRF24L01+
               </h3>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -741,51 +851,6 @@ export default function App() {
                     }
                     placeholder="Pausa"
                     className="w-full min-h-[42px] px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                <label className="block sm:col-span-2">
-                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    RSSI observado no telemóvel:{' '}
-                    <strong className="font-mono text-slate-900 dark:text-white">
-                      {rfContext.rssiDbm} dBm
-                    </strong>
-                  </span>
-                  <input
-                    type="range"
-                    min={-95}
-                    max={-20}
-                    step={1}
-                    value={rfContext.rssiDbm}
-                    onChange={(e) =>
-                      setRfContext((prev) => ({ ...prev, rssiDbm: Number(e.target.value) }))
-                    }
-                    className="w-full accent-cyan-600 cursor-pointer mt-2"
-                  />
-                  <div className="flex justify-between text-[11px] font-mono text-slate-400 mt-0.5">
-                    <span>-95 dBm (fraco)</span>
-                    <span>-20 dBm (muito próximo)</span>
-                  </div>
-                </label>
-
-                <label className="block">
-                  <span className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Valor exato (dBm)
-                  </span>
-                  <input
-                    type="number"
-                    min={-100}
-                    max={0}
-                    value={rfContext.rssiDbm}
-                    onChange={(e) =>
-                      setRfContext((prev) => ({
-                        ...prev,
-                        rssiDbm: Math.max(-100, Math.min(0, Number(e.target.value) || -55)),
-                      }))
-                    }
-                    className="w-full min-h-[42px] px-3 py-2 text-sm font-mono tabular-nums rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
                   />
                 </label>
               </div>

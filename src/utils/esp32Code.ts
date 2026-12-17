@@ -1,22 +1,28 @@
 export const ESP32_SOFTAP_CODE = `/*
- * ESP32 SoftAP — Servidor HTTP leve para Monitor RF 2,4 GHz (v2)
+ * ESP32 SoftAP — Servidor HTTP para Monitor RF 2,4 GHz
  * Endpoints:
- *   GET /ping?seq=N&t0=MS -> devolve JSON com seq, t0 e rx_count
- *   GET /info             -> devolve estado do AP (canal, estações, rx_count)
+ *   GET /ping?seq=N&t0=MS -> devolve ok, seq, t0, rx_count, uptime_ms, ch, tx_power
+ *   GET /info             -> devolve ssid, channel, band, ip, stations, rx_count, tx_power
+ *   GET /power?dbm=<val>  -> ajusta potência TX (-1..19.5 dBm) em tempo real
+ *   GET /channel?ch=1..13 -> altera o canal do SoftAP em tempo real
  */
 
 #include <WiFi.h>
 #include <WebServer.h>
 #include <esp_wifi.h>
 
-const char* AP_SSID     = "LAB_RF_24GHZ";
-const char* AP_PASSWORD = "labrf1234"; // mínimo 8 caracteres (ou "" para rede aberta)
-const int   WIFI_CH     = 6;           // Canal Wi-Fi 6 (~2437 MHz)
+const char* AP_SSID = "LabRF_24GHz_AP";
+const char* AP_PASS = "labrf12345"; // Mínimo 8 caracteres para WPA2
+const uint16_t HTTP_PORT = 80;
 
-WebServer server(80);
-volatile unsigned long rxCount = 0;
+int canalAtual = 6; // Canal 6 (~2437 MHz) -> ~canais 27..47 no nRF24L01+
+WebServer server(HTTP_PORT);
 
-int getFirstStationRssi() {
+volatile uint32_t totalPingsRecebidos = 0;
+wifi_power_t potenciaAtual = WIFI_POWER_5dBm;
+String potenciaTextoAtual = "5 dBm";
+
+int obterRssiEstacao() {
   wifi_sta_list_t staList;
   if (esp_wifi_ap_get_sta_list(&staList) == ESP_OK && staList.num > 0) {
     return staList.sta[0].rssi;
@@ -24,72 +30,188 @@ int getFirstStationRssi() {
   return 0;
 }
 
-void sendCorsHeaders() {
+void configurarHeadersCORS() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
 }
 
-void handlePing() {
-  rxCount++;
-  String seq = server.hasArg("seq") ? server.arg("seq") : "0";
-  String t0  = server.hasArg("t0")  ? server.arg("t0")  : "0";
-  int staRssi = getFirstStationRssi();
+void aplicarPotenciaTX(float dbm, wifi_power_t &nivelOut, String &textoOut) {
+  if (dbm <= -1.0f)      { nivelOut = WIFI_POWER_MINUS_1dBm; textoOut = "-1 dBm"; }
+  else if (dbm <= 2.0f)  { nivelOut = WIFI_POWER_2dBm;       textoOut = "2 dBm"; }
+  else if (dbm <= 5.0f)  { nivelOut = WIFI_POWER_5dBm;       textoOut = "5 dBm"; }
+  else if (dbm <= 7.0f)  { nivelOut = WIFI_POWER_7dBm;       textoOut = "7 dBm"; }
+  else if (dbm <= 8.5f)  { nivelOut = WIFI_POWER_8_5dBm;     textoOut = "8.5 dBm"; }
+  else if (dbm <= 11.0f) { nivelOut = WIFI_POWER_11dBm;      textoOut = "11 dBm"; }
+  else if (dbm <= 13.0f) { nivelOut = WIFI_POWER_13dBm;      textoOut = "13 dBm"; }
+  else if (dbm <= 15.0f) { nivelOut = WIFI_POWER_15dBm;      textoOut = "15 dBm"; }
+  else if (dbm <= 17.0f) { nivelOut = WIFI_POWER_17dBm;      textoOut = "17 dBm"; }
+  else if (dbm <= 18.5f) { nivelOut = WIFI_POWER_18_5dBm;    textoOut = "18.5 dBm"; }
+  else                   { nivelOut = WIFI_POWER_19_5dBm;    textoOut = "19.5 dBm"; }
 
-  sendCorsHeaders();
+  WiFi.setTxPower(nivelOut);
+  potenciaAtual = nivelOut;
+  potenciaTextoAtual = textoOut;
+}
+
+bool aplicarCanalWiFi(int novoCanal) {
+  if (novoCanal < 1 || novoCanal > 13) {
+    return false;
+  }
+  esp_err_t err = esp_wifi_set_channel((uint8_t)novoCanal, WIFI_SECOND_CHAN_NONE);
+  if (err == ESP_OK) {
+    canalAtual = novoCanal;
+    return true;
+  }
+  return false;
+}
+
+void handlePing() {
+  totalPingsRecebidos++;
+  String seqStr = server.hasArg("seq") ? server.arg("seq") : "0";
+  String t0Str  = server.hasArg("t0")  ? server.arg("t0")  : "0";
+
+  static int ultimoRssi = 0;
+  if (totalPingsRecebidos % 5 == 1 || totalPingsRecebidos == 1) {
+    int leitura = obterRssiEstacao();
+    if (leitura < 0) {
+      ultimoRssi = leitura;
+    }
+  }
+  int staRssi = ultimoRssi;
+
+  configurarHeadersCORS();
 
   String payload = "{";
   payload += "\\"ok\\":true,";
-  payload += "\\"seq\\":" + seq + ",";
-  payload += "\\"t0\\":" + t0 + ",";
-  payload += "\\"rx_count\\":" + String(rxCount) + ",";
+  payload += "\\"seq\\":" + seqStr + ",";
+  payload += "\\"t0\\":" + t0Str + ",";
+  payload += "\\"rx_count\\":" + String(totalPingsRecebidos) + ",";
   if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
   payload += "\\"uptime_ms\\":" + String(millis()) + ",";
-  payload += "\\"stations\\":" + String(WiFi.softAPgetStationNum()) + ",";
-  payload += "\\"channel\\":" + String(WIFI_CH);
+  payload += "\\"ch\\":" + String(canalAtual) + ",";
+  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
   payload += "}";
 
   server.send(200, "application/json", payload);
 }
 
 void handleInfo() {
-  sendCorsHeaders();
-  int staRssi = getFirstStationRssi();
+  configurarHeadersCORS();
+  int staRssi = obterRssiEstacao();
 
   String payload = "{";
-  payload += "\\"ok\\":true,";
-  payload += "\\"channel\\":" + String(WIFI_CH) + ",";
+  payload += "\\"ssid\\":\\"" + String(AP_SSID) + "\\",";
+  payload += "\\"channel\\":" + String(canalAtual) + ",";
+  payload += "\\"band\\":\\"2.4GHz\\",";
+  payload += "\\"ip\\":\\"" + WiFi.softAPIP().toString() + "\\",";
   payload += "\\"stations\\":" + String(WiFi.softAPgetStationNum()) + ",";
   if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
-  payload += "\\"rx_count\\":" + String(rxCount) + ",";
-  payload += "\\"uptime_ms\\":" + String(millis());
+  payload += "\\"rx_count\\":" + String(totalPingsRecebidos) + ",";
+  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
   payload += "}";
 
   server.send(200, "application/json", payload);
 }
 
+void handlePower() {
+  configurarHeadersCORS();
+  if (!server.hasArg("dbm")) {
+    server.send(400, "application/json",
+      "{\\"ok\\":false,\\"error\\":\\"informe ?dbm=-1|2|5|7|8.5|11|13|15|17|18.5|19.5\\"}");
+    return;
+  }
+
+  float dbm = server.arg("dbm").toFloat();
+  wifi_power_t novoNivel;
+  String nivelTexto;
+  aplicarPotenciaTX(dbm, novoNivel, nivelTexto);
+
+  String payload = "{";
+  payload += "\\"ok\\":true,";
+  payload += "\\"tx_power\\":\\"" + nivelTexto + "\\",";
+  payload += "\\"ch\\":" + String(canalAtual);
+  payload += "}";
+
+  Serial.print("Potencia TX alterada para: ");
+  Serial.println(nivelTexto);
+  server.send(200, "application/json", payload);
+}
+
+void handleChannel() {
+  configurarHeadersCORS();
+  if (!server.hasArg("ch")) {
+    server.send(400, "application/json",
+      "{\\"ok\\":false,\\"error\\":\\"informe ?ch=1..13\\"}");
+    return;
+  }
+
+  int chDesejado = server.arg("ch").toInt();
+  if (chDesejado < 1 || chDesejado > 13) {
+    server.send(400, "application/json",
+      "{\\"ok\\":false,\\"error\\":\\"canal fora do intervalo 1..13\\"}");
+    return;
+  }
+
+  bool ok = aplicarCanalWiFi(chDesejado);
+  String payload = "{";
+  payload += "\\"ok\\":" + String(ok ? "true" : "false") + ",";
+  payload += "\\"ch\\":" + String(canalAtual) + ",";
+  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
+  payload += "}";
+
+  Serial.print("Canal Wi-Fi alterado para: ");
+  Serial.println(canalAtual);
+  server.send(ok ? 200 : 500, "application/json", payload);
+}
+
 void handleOptions() {
-  sendCorsHeaders();
+  configurarHeadersCORS();
   server.send(204);
+}
+
+void handleNotFound() {
+  configurarHeadersCORS();
+  server.send(404, "application/json", "{\\"ok\\":false,\\"error\\":\\"not_found\\"}");
 }
 
 void setup() {
   Serial.begin(115200);
+  delay(300);
+
   WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
 
-  // SoftAP num canal fixo (IP padrão: 192.168.4.1)
-  WiFi.softAP(AP_SSID, AP_PASSWORD, WIFI_CH, 0, 4);
-  delay(100);
+  IPAddress localIP(192, 168, 4, 1);
+  IPAddress gateway(192, 168, 4, 1);
+  IPAddress subnet(255, 255, 255, 0);
+  WiFi.softAPConfig(localIP, gateway, subnet);
 
-  Serial.print("SoftAP ativo no canal ");
-  Serial.print(WIFI_CH);
-  Serial.print(" | IP: ");
-  Serial.println(WiFi.softAPIP());
+  bool iniciado = WiFi.softAP(AP_SSID, AP_PASS, canalAtual, 0, 4);
+  if (!iniciado) {
+    Serial.println("Falha ao iniciar SoftAP!");
+  } else {
+    wifi_power_t nivelInicial;
+    String textoInicial;
+    aplicarPotenciaTX(5.0f, nivelInicial, textoInicial);
+    Serial.print("SoftAP ativo no canal ");
+    Serial.print(canalAtual);
+    Serial.print(" | IP: ");
+    Serial.print(WiFi.softAPIP());
+    Serial.print(" | TX: ");
+    Serial.println(potenciaTextoAtual);
+  }
 
   server.on("/ping", HTTP_GET, handlePing);
   server.on("/ping", HTTP_OPTIONS, handleOptions);
   server.on("/info", HTTP_GET, handleInfo);
   server.on("/info", HTTP_OPTIONS, handleOptions);
+  server.on("/power", HTTP_GET, handlePower);
+  server.on("/power", HTTP_OPTIONS, handleOptions);
+  server.on("/channel", HTTP_GET, handleChannel);
+  server.on("/channel", HTTP_OPTIONS, handleOptions);
+  server.onNotFound(handleNotFound);
+
   server.begin();
 }
 

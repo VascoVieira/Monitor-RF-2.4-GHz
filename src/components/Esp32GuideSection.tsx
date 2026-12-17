@@ -41,7 +41,7 @@ export const Esp32GuideSection: React.FC = () => {
             Código de Referência (ESP32 SoftAP &amp; Arduino nRF24L01+)
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Sketches de apoio para o servidor /ping + /info no ESP32 e varredura Fisher-Yates (D2) no Nano
+            Sketches de apoio para o servidor /ping, /info, /power e /channel no ESP32 e varredura Fisher-Yates (D2) no Nano
           </p>
         </div>
 
@@ -75,7 +75,7 @@ export const Esp32GuideSection: React.FC = () => {
                 }`}
               >
                 <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>ESP32 SoftAP (/ping &amp; /info)</span>
+                <span>ESP32 SoftAP (/ping, /info, /power, /channel)</span>
               </button>
               <button
                 type="button"

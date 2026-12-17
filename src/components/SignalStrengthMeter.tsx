@@ -1,11 +1,10 @@
 import React from 'react';
 
 interface SignalStrengthMeterProps {
-  rssiDbm: number;
-  source: 'esp32-ping' | 'esp32-info' | 'manual';
+  rssiDbm: number | null;
+  source: 'esp32-ping' | 'esp32-info' | 'none';
   wifiChannel: number;
   centerMhz: number;
-  onManualChange?: (nextDbm: number) => void;
   compact?: boolean;
 }
 
@@ -18,7 +17,17 @@ interface SignalTier {
   barActiveClass: string;
 }
 
-function getSignalTier(rssi: number): SignalTier {
+function getSignalTier(rssi: number | null): SignalTier {
+  if (rssi === null) {
+    return {
+      label: 'A aguardar',
+      glyph: '○',
+      bars: 0,
+      strokeClass: 'stroke-slate-300 dark:stroke-slate-700',
+      textClass: 'text-slate-500 dark:text-slate-400',
+      barActiveClass: 'bg-slate-300 dark:bg-slate-700',
+    };
+  }
   if (rssi >= -50) {
     return {
       label: 'Excelente',
@@ -95,13 +104,12 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
   source,
   wifiChannel,
   centerMhz,
-  onManualChange,
   compact = false,
 }) => {
   const minDbm = -100;
   const maxDbm = -20;
-  const clamped = Math.max(minDbm, Math.min(maxDbm, rssiDbm));
-  const ratio = (clamped - minDbm) / (maxDbm - minDbm);
+  const clamped = rssiDbm !== null ? Math.max(minDbm, Math.min(maxDbm, rssiDbm)) : null;
+  const ratio = clamped !== null ? (clamped - minDbm) / (maxDbm - minDbm) : 0;
 
   const cx = 110;
   const cy = 102;
@@ -118,22 +126,22 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
   const needleBase = polarToCartesian(cx, cy, 12, needleAngle + 180);
 
   const tier = getSignalTier(clamped);
-  const marginDb = Math.max(0, clamped - -95);
+  const marginDb = clamped !== null ? Math.max(0, clamped - -95) : null;
   const tickValues = [-100, -80, -60, -40, -20];
 
   const sourceLabel =
     source === 'esp32-ping'
-      ? 'ESP32 ao vivo (/ping)'
+      ? 'Leitura real Wi-Fi (/ping)'
       : source === 'esp32-info'
-        ? 'ESP32 (/info)'
-        : 'Entrada manual';
+        ? 'Leitura real Wi-Fi (/info)'
+        : 'A aguardar leitura real Wi-Fi';
 
   return (
     <article className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-3">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100">
-            Intensidade de Sinal RF (RSSI)
+            Intensidade Real do Sinal Wi-Fi (RSSI)
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Canal {wifiChannel} ({centerMhz} MHz) · Fonte: {sourceLabel}
@@ -169,7 +177,11 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
               viewBox="0 0 220 165"
               className="w-full h-auto overflow-visible"
               role="img"
-              aria-label={`Mostrador de intensidade de sinal ${clamped} dBm`}
+              aria-label={
+                clamped !== null
+                  ? `Mostrador de intensidade de sinal Wi-Fi ${clamped} dBm`
+                  : 'Mostrador de intensidade de sinal Wi-Fi a aguardar leitura'
+              }
             >
               {tickValues.map((val) => {
                 const t = (val - minDbm) / (maxDbm - minDbm);
@@ -210,15 +222,17 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
               />
 
               {/* Active Signal Arc */}
-              <path
-                d={trackPath}
-                fill="none"
-                className={`${tier.strokeClass} transition-[stroke-dashoffset] duration-300 ease-out`}
-                strokeWidth="12"
-                strokeLinecap="round"
-                strokeDasharray={arcLen}
-                strokeDashoffset={dashOffset}
-              />
+              {clamped !== null && (
+                <path
+                  d={trackPath}
+                  fill="none"
+                  className={`${tier.strokeClass} transition-[stroke-dashoffset] duration-300 ease-out`}
+                  strokeWidth="12"
+                  strokeLinecap="round"
+                  strokeDasharray={arcLen}
+                  strokeDashoffset={dashOffset}
+                />
+              )}
 
               {/* Calibrated Pointer Needle */}
               <line
@@ -226,7 +240,11 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
                 y1={needleBase.y}
                 x2={needleTip.x}
                 y2={needleTip.y}
-                className="stroke-slate-700 dark:stroke-slate-200 transition-all duration-300 ease-out"
+                className={`transition-all duration-300 ease-out ${
+                  clamped !== null
+                    ? 'stroke-slate-700 dark:stroke-slate-200'
+                    : 'stroke-slate-300 dark:stroke-slate-700'
+                }`}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
@@ -244,7 +262,7 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
                 textAnchor="middle"
                 className="fill-slate-900 dark:fill-white font-mono tabular-nums text-[22px] font-bold"
               >
-                {clamped}
+                {clamped !== null ? clamped : '—'}
               </text>
               <text
                 x={cx}
@@ -258,7 +276,7 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
           </div>
         </div>
 
-        {/* Signal Telemetry Breakdown & Manual Control */}
+        {/* Real Wi-Fi Signal Telemetry Breakdown */}
         <div
           className={`${compact ? 'sm:col-span-7' : 'md:col-span-7'} space-y-3`}
         >
@@ -272,40 +290,22 @@ export const SignalStrengthMeter: React.FC<SignalStrengthMeterProps> = ({
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">Margem RF</div>
               <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100">
-                +{marginDb} dB
+                {marginDb !== null ? `+${marginDb} dB` : '—'}
               </div>
             </div>
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">Escala</div>
               <div className="mt-0.5 font-mono tabular-nums text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {Math.round(ratio * 100)}%
+                {clamped !== null ? `${Math.round(ratio * 100)}%` : '—'}
               </div>
             </div>
           </div>
 
-          {source === 'manual' && onManualChange ? (
-            <label className="block">
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 mb-1">
-                <span>Ajuste rápido RSSI manual</span>
-                <span className="font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
-                  {clamped} dBm
-                </span>
-              </div>
-              <input
-                type="range"
-                min={-100}
-                max={-20}
-                step={1}
-                value={clamped}
-                onChange={(e) => onManualChange(Number(e.target.value))}
-                className="w-full accent-cyan-600 cursor-pointer"
-              />
-            </label>
-          ) : (
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Valor RSSI lido diretamente da estação ligada ao SoftAP do ESP32.
-            </p>
-          )}
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {clamped !== null
+              ? 'Valor RSSI real medido na ligação Wi-Fi ao SoftAP do ESP32 (sem ajuste manual).'
+              : 'Sem leitura RSSI recebida ainda. Prima "Testar /info" ou inicie a sondagem com o campo "rssi" ativo no ESP32.'}
+          </p>
         </div>
       </div>
     </article>

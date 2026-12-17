@@ -36,6 +36,7 @@ export const RecentPacketsTable: React.FC<RecentPacketsTableProps> = ({ samples 
                 <th className="py-2 pr-3 font-medium">seq</th>
                 <th className="py-2 px-3 font-medium">hora</th>
                 <th className="py-2 px-3 font-medium">fase</th>
+                <th className="py-2 px-3 font-medium">ch / tx</th>
                 <th className="py-2 px-3 font-medium">modo</th>
                 <th className="py-2 px-3 font-medium">status</th>
                 <th className="py-2 px-3 font-medium text-right">rtt (ms)</th>
@@ -60,6 +61,9 @@ export const RecentPacketsTable: React.FC<RecentPacketsTableProps> = ({ samples 
                     }`}
                   >
                     {s.phase === 'COM_INTERFERENCIA' ? 'COM INTERF.' : 'BASELINE'}
+                  </td>
+                  <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                    ch{s.wifiChannel} · {s.txPowerDbm !== null ? `${s.txPowerDbm} dBm` : '—'}
                   </td>
                   <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {s.interfererMode}

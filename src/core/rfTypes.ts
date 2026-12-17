@@ -19,7 +19,7 @@ export interface RfContext {
   nrfRange: string;
   interfererModeActive: string;
   interfererModeBaseline: string;
-  rssiDbm: number;
+  txPowerDbm: number;
 }
 
 export interface ProbeSample {
@@ -28,12 +28,13 @@ export interface ProbeSample {
   timestampIso: string;
   phase: InterferencePhase;
   wifiChannel: number;
+  txPowerDbm: number | null;
   nrfRange: string;
   interfererMode: string;
   rttMs: number | null;
   status: PacketStatus;
   windowLossPct: number;
-  rssiDbm: number;
+  rssiDbm: number | null;
   esp32RssiDbm: number | null;
   rxCountEsp32: number | null;
   payloadBytes: number;
@@ -75,18 +76,33 @@ export interface LiveMetrics {
   lastStatus: PacketStatus | null;
   latestRxCountEsp32: number | null;
   latestEsp32RssiDbm: number | null;
+  latestEsp32Channel: number | null;
+  latestEsp32TxPowerDbm: number | null;
   lastErrorDetail: string | null;
 }
 
 export interface Esp32InfoResult {
   ok: boolean;
   rttMs: number | null;
+  ssid?: string;
   channel?: number;
+  band?: string;
+  ip?: string;
   stations?: number;
   rxCount?: number;
   rssiDbm?: number;
+  txPowerDbm?: number;
+  txPowerText?: string;
   uptimeMs?: number;
   rawText?: string;
+  errorMessage?: string;
+}
+
+export interface Esp32RadioCommandResult {
+  ok: boolean;
+  channel?: number;
+  txPowerDbm?: number;
+  txPowerText?: string;
   errorMessage?: string;
 }
 

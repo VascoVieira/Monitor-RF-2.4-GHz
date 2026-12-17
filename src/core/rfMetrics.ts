@@ -140,6 +140,8 @@ export function computeLiveMetrics(
       lastStatus: null,
       latestRxCountEsp32: null,
       latestEsp32RssiDbm: null,
+      latestEsp32Channel: null,
+      latestEsp32TxPowerDbm: null,
       lastErrorDetail,
     };
   }
@@ -174,6 +176,18 @@ export function computeLiveMetrics(
       latestEsp32RssiDbm = samples[i].esp32RssiDbm;
       break;
     }
+  }
+
+  let latestEsp32Channel: number | null = null;
+  let latestEsp32TxPowerDbm: number | null = null;
+  for (let i = samples.length - 1; i >= 0; i--) {
+    if (latestEsp32Channel === null && samples[i].status === 'OK') {
+      latestEsp32Channel = samples[i].wifiChannel;
+    }
+    if (latestEsp32TxPowerDbm === null && samples[i].txPowerDbm !== null) {
+      latestEsp32TxPowerDbm = samples[i].txPowerDbm;
+    }
+    if (latestEsp32Channel !== null && latestEsp32TxPowerDbm !== null) break;
   }
 
   let avgRttMs: number | null = null;
@@ -226,6 +240,8 @@ export function computeLiveMetrics(
     lastStatus: latest.status,
     latestRxCountEsp32,
     latestEsp32RssiDbm,
+    latestEsp32Channel,
+    latestEsp32TxPowerDbm,
     lastErrorDetail,
   };
 }

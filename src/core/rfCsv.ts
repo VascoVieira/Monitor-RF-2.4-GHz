@@ -17,6 +17,7 @@ export function buildCsvContent(samples: ProbeSample[]): string {
     'seq',
     'fase_experimento',
     'canal_wifi',
+    'tx_power_dbm',
     'modo_interferidor',
     'rtt_ms',
     'status',
@@ -31,11 +32,12 @@ export function buildCsvContent(samples: ProbeSample[]): string {
       s.seq,
       s.phase,
       s.wifiChannel,
+      s.txPowerDbm !== null ? s.txPowerDbm : '',
       csvEscape(s.interfererMode),
       s.rttMs !== null ? s.rttMs.toFixed(2) : '',
       s.status,
       s.windowLossPct.toFixed(2),
-      s.rssiDbm,
+      s.rssiDbm !== null ? s.rssiDbm : '',
       s.rxCountEsp32 !== null ? s.rxCountEsp32 : '',
     ].join(',')
   );

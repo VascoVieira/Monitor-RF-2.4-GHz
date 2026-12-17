@@ -8,11 +8,10 @@ interface GaugesDashboardProps {
   baseline: PhaseSummary;
   interference: PhaseSummary;
   config: ProbeConfig;
-  rssiDbm: number;
-  rssiSource: 'esp32-ping' | 'esp32-info' | 'manual';
+  rssiDbm: number | null;
+  rssiSource: 'esp32-ping' | 'esp32-info' | 'none';
   wifiChannel: number;
   centerMhz: number;
-  onManualRssiChange: (nextDbm: number) => void;
 }
 
 interface ComparisonRow {
@@ -33,7 +32,6 @@ export const GaugesDashboard: React.FC<GaugesDashboardProps> = ({
   rssiSource,
   wifiChannel,
   centerMhz,
-  onManualRssiChange,
 }) => {
   const theoreticalMaxPps = Math.max(5, Math.round(1000 / Math.max(50, config.intervalMs)));
 
@@ -162,13 +160,12 @@ export const GaugesDashboard: React.FC<GaugesDashboardProps> = ({
         </div>
       </div>
 
-      {/* Signal Strength RF S-Meter */}
+      {/* Real Wi-Fi Signal Strength Meter */}
       <SignalStrengthMeter
         rssiDbm={rssiDbm}
         source={rssiSource}
         wifiChannel={wifiChannel}
         centerMhz={centerMhz}
-        onManualChange={onManualRssiChange}
       />
 
       {!hasAnySamples && (
