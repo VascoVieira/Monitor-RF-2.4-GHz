@@ -3,6 +3,13 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import { ProbeSample } from './rfTypes';
 
+export interface CsvExportResult {
+  filename: string;
+  savedToDocuments: boolean;
+  shared: boolean;
+  locationLabel: string;
+}
+
 function csvEscape(value: string | number): string {
   const str = String(value);
   if (str.includes(',') || str.includes('"') || str.includes('\n')) {
@@ -48,15 +55,42 @@ export function buildCsvContent(samples: ProbeSample[]): string {
 export async function downloadCsvFile(
   samples: ProbeSample[],
   wifiChannel: number
-): Promise<void> {
+): Promise<CsvExportResult> {
   const csv = buildCsvContent(samples);
   const now = new Date();
   const stamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const filename = `rf_24ghz_ch${wifiChannel}_${stamp}.csv`;
 
   if (Capacitor.isNativePlatform()) {
+    let savedToDocuments = false;
+    let shared = false;
+
+    // 1. Gravar primeiro na pasta Documents do dispositivo
     try {
-      const writeRes = await Filesystem.writeFile({
+      const perm = await Filesystem.checkPermissions();
+      if (perm.publicStorage !== 'granted') {
+        await Filesystem.requestPermissions();
+      }
+    } catch {
+      // Android 11+ pode não exigir permissão pública para ficheiros da própria app
+    }
+
+    try {
+      await Filesystem.writeFile({
+        path: filename,
+        data: csv,
+        directory: Directory.Documents,
+        encoding: Encoding.UTF8,
+        recursive: true,
+      });
+      savedToDocuments = true;
+    } catch {
+      savedToDocuments = false;
+    }
+
+    // 2. Disponibilizar de seguida para partilha / transferência via cache FileProvider
+    try {
+      const cacheRes = await Filesystem.writeFile({
         path: filename,
         data: csv,
         directory: Directory.Cache,
@@ -64,24 +98,29 @@ export async function downloadCsvFile(
       });
       await Share.share({
         title: filename,
-        text: 'Registo CSV — Monitor RF 2,4 GHz',
-        url: writeRes.uri,
-        dialogTitle: 'Guardar ou partilhar CSV',
+        text: savedToDocuments
+          ? `CSV já gravado em Documents/${filename}`
+          : 'Registo CSV — Monitor RF 2,4 GHz',
+        url: cacheRes.uri,
+        dialogTitle: savedToDocuments
+          ? 'Gravado em Documents · Transferir ou partilhar'
+          : 'Guardar ou partilhar CSV',
       });
-      return;
+      shared = true;
     } catch {
-      // Fallback to Documents directory if Share sheet is unavailable
-      try {
-        await Filesystem.writeFile({
-          path: filename,
-          data: csv,
-          directory: Directory.Documents,
-          encoding: Encoding.UTF8,
-        });
-        return;
-      } catch {
-        // Fall through to standard browser blob fallback
-      }
+      // Se o utilizador fechar a folha de partilha ou esta não estiver disponível,
+      // o ficheiro já ficou gravado em Documents (quando savedToDocuments === true).
+    }
+
+    if (savedToDocuments || shared) {
+      return {
+        filename,
+        savedToDocuments,
+        shared,
+        locationLabel: savedToDocuments
+          ? `Gravado em Documents/${filename}`
+          : `Partilhado (${filename})`,
+      };
     }
   }
 
@@ -95,4 +134,11 @@ export async function downloadCsvFile(
   anchor.click();
   document.body.removeChild(anchor);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  return {
+    filename,
+    savedToDocuments: false,
+    shared: false,
+    locationLabel: `Transferido (${filename})`,
+  };
 }

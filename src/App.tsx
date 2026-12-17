@@ -61,6 +61,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('monitor');
   const [selectedRemotePower, setSelectedRemotePower] = useState<number>(rfContext.txPowerDbm);
   const [selectedRemoteChannel, setSelectedRemoteChannel] = useState<number>(rfContext.wifiChannel);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setSelectedRemotePower(rfContext.txPowerDbm);
@@ -102,9 +103,13 @@ export default function App() {
     }));
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     if (samples.length === 0) return;
-    downloadCsvFile(samples, rfContext.wifiChannel);
+    const res = await downloadCsvFile(samples, rfContext.wifiChannel);
+    setExportNotice(res.locationLabel);
+    window.setTimeout(() => {
+      setExportNotice((curr) => (curr === res.locationLabel ? null : curr));
+    }, 6000);
   };
 
   const activeSpec = getWifiChannelSpec(rfContext.wifiChannel);
@@ -257,6 +262,12 @@ export default function App() {
               </button>
             </div>
           </div>
+
+          {exportNotice && (
+            <div className="p-3 rounded-lg border text-xs font-mono bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200">
+              {exportNotice}
+            </div>
+          )}
 
           {infoStatus && (
             <div

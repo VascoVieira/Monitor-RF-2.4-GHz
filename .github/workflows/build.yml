@@ -67,8 +67,14 @@ jobs:
             let xml = fs.readFileSync(manifestPath, "utf8");
             if (!xml.includes("usesCleartextTraffic")) {
               xml = xml.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"");
-              fs.writeFileSync(manifestPath, xml, "utf8");
             }
+            if (!xml.includes("WRITE_EXTERNAL_STORAGE")) {
+              xml = xml.replace(
+                "<application",
+                "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />\n    <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />\n    <application"
+              );
+            }
+            fs.writeFileSync(manifestPath, xml, "utf8");
           '
           npx cap sync android
 
