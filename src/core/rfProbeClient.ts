@@ -1,5 +1,9 @@
 import {
+  Esp32ChannelJsonResponse,
+  Esp32InfoJsonResponse,
   Esp32InfoResult,
+  Esp32PingJsonResponse,
+  Esp32PowerJsonResponse,
   Esp32RadioCommandResult,
   PacketStatus,
   ProbeConfig,
@@ -15,7 +19,8 @@ export interface PingResult {
   rxCountEsp32: number | null;
   esp32RssiDbm: number | null;
   esp32Channel: number | null;
-  esp32TxPowerDbm: number | null;
+  tx_power_dbm: number | null;
+  tx_power_label: string | null;
   payloadBytes: number;
   errorDetail: string | null;
 }
@@ -64,21 +69,22 @@ function extractChannel(parsed: Record<string, unknown>): number | null {
 
 function extractTxPower(parsed: Record<string, unknown>): {
   dbm: number | null;
-  text: string | undefined;
+  label: string | undefined;
 } {
-  const raw = parsed.tx_power ?? parsed.tx_power_dbm ?? parsed.txPower;
-  if (typeof raw === 'number' && Number.isFinite(raw)) {
-    return { dbm: raw, text: `${raw} dBm` };
+  const rawDbm = parsed.tx_power_dbm;
+  let dbm: number | null = null;
+  if (typeof rawDbm === 'number' && Number.isFinite(rawDbm)) {
+    dbm = rawDbm;
+  } else if (typeof rawDbm === 'string' && rawDbm.trim() !== '') {
+    const n = Number(rawDbm);
+    if (Number.isFinite(n)) dbm = n;
   }
-  if (typeof raw === 'string' && raw.trim() !== '') {
-    const match = raw.match(/-?\d+(?:\.\d+)?/);
-    const dbm = match ? Number(match[0]) : null;
-    return {
-      dbm: dbm !== null && Number.isFinite(dbm) ? dbm : null,
-      text: raw.trim(),
-    };
-  }
-  return { dbm: null, text: undefined };
+
+  const rawLabel = parsed.tx_power_label;
+  const label =
+    typeof rawLabel === 'string' && rawLabel.trim() !== '' ? rawLabel.trim() : undefined;
+
+  return { dbm, label };
 }
 
 export async function pingEsp32(
@@ -109,7 +115,8 @@ export async function pingEsp32(
         rxCountEsp32: null,
         esp32RssiDbm: null,
         esp32Channel: null,
-        esp32TxPowerDbm: null,
+        tx_power_dbm: null,
+        tx_power_label: null,
         payloadBytes: reqBytes + 64,
         errorDetail: null,
       };
@@ -122,7 +129,8 @@ export async function pingEsp32(
         rxCountEsp32: null,
         esp32RssiDbm: null,
         esp32Channel: null,
-        esp32TxPowerDbm: null,
+        tx_power_dbm: null,
+        tx_power_label: null,
         payloadBytes: 0,
         errorDetail: `HTTP ${response.status} em ${config.ip}`,
       };
@@ -134,18 +142,21 @@ export async function pingEsp32(
     let rxCountEsp32: number | null = null;
     let esp32RssiDbm: number | null = null;
     let esp32Channel: number | null = null;
-    let esp32TxPowerDbm: number | null = null;
+    let txPowerDbm: number | null = null;
+    let txPowerLabel: string | null = null;
 
     if (text.trim().startsWith('{')) {
       try {
-        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const parsed = JSON.parse(text) as Partial<Esp32PingJsonResponse> & Record<string, unknown>;
         if (parsed.seq !== undefined && Number(parsed.seq) !== seq) {
           seqMatches = false;
         }
         rxCountEsp32 = extractRxCount(parsed);
         esp32RssiDbm = extractRssiDbm(parsed);
         esp32Channel = extractChannel(parsed);
-        esp32TxPowerDbm = extractTxPower(parsed).dbm;
+        const tx = extractTxPower(parsed);
+        txPowerDbm = tx.dbm;
+        txPowerLabel = tx.label ?? null;
       } catch {
         // Non-JSON payload still valid if HTTP 200
       }
@@ -158,7 +169,8 @@ export async function pingEsp32(
         rxCountEsp32,
         esp32RssiDbm,
         esp32Channel,
-        esp32TxPowerDbm,
+        tx_power_dbm: txPowerDbm,
+        tx_power_label: txPowerLabel,
         payloadBytes: 0,
         errorDetail: `Sequência divergente na resposta do ESP32 (esperado seq=${seq}).`,
       };
@@ -170,7 +182,8 @@ export async function pingEsp32(
       rxCountEsp32,
       esp32RssiDbm,
       esp32Channel,
-      esp32TxPowerDbm,
+      tx_power_dbm: txPowerDbm,
+      tx_power_label: txPowerLabel,
       payloadBytes: reqBytes + respBytes,
       errorDetail: null,
     };
@@ -184,7 +197,8 @@ export async function pingEsp32(
         rxCountEsp32: null,
         esp32RssiDbm: null,
         esp32Channel: null,
-        esp32TxPowerDbm: null,
+        tx_power_dbm: null,
+        tx_power_label: null,
         payloadBytes: 0,
         errorDetail: null,
       };
@@ -198,7 +212,8 @@ export async function pingEsp32(
       rxCountEsp32: null,
       esp32RssiDbm: null,
       esp32Channel: null,
-      esp32TxPowerDbm: null,
+      tx_power_dbm: null,
+      tx_power_label: null,
       payloadBytes: 0,
       errorDetail: isHttpsPage
         ? 'Pedido bloqueado ou inacessível a partir de HTTPS (Mixed Content). Abra a aplicação por HTTP na rede local ou use o APK instalado.'
@@ -244,7 +259,7 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
 
     const text = await response.text();
     try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
+      const parsed = JSON.parse(text) as Partial<Esp32InfoJsonResponse> & Record<string, unknown>;
       const tx = extractTxPower(parsed);
       return {
         ok: true,
@@ -256,8 +271,8 @@ export async function checkEsp32Info(config: ProbeConfig): Promise<Esp32InfoResu
         stations: typeof parsed.stations === 'number' ? parsed.stations : undefined,
         rxCount: extractRxCount(parsed) ?? undefined,
         rssiDbm: extractRssiDbm(parsed) ?? undefined,
-        txPowerDbm: tx.dbm ?? undefined,
-        txPowerText: tx.text,
+        tx_power_dbm: tx.dbm ?? undefined,
+        tx_power_label: tx.label,
         uptimeMs: typeof parsed.uptime_ms === 'number' ? parsed.uptime_ms : undefined,
         rawText: text,
       };
@@ -307,13 +322,13 @@ export async function setEsp32TxPower(
     globalThis.clearTimeout(timeoutHandle);
 
     if (config.httpMode === 'no-cors') {
-      return { ok: true, txPowerDbm: dbm, txPowerText: `${dbm} dBm` };
+      return { ok: true, tx_power_dbm: dbm, tx_power_label: `${dbm} dBm` };
     }
 
     const text = await response.text();
-    let parsed: Record<string, unknown> = {};
+    let parsed: Partial<Esp32PowerJsonResponse> & Record<string, unknown> = {};
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      parsed = JSON.parse(text) as Partial<Esp32PowerJsonResponse> & Record<string, unknown>;
     } catch {
       // ignore
     }
@@ -332,8 +347,8 @@ export async function setEsp32TxPower(
     return {
       ok: true,
       channel: extractChannel(parsed) ?? undefined,
-      txPowerDbm: tx.dbm ?? dbm,
-      txPowerText: tx.text ?? `${dbm} dBm`,
+      tx_power_dbm: tx.dbm ?? dbm,
+      tx_power_label: tx.label ?? `${tx.dbm ?? dbm} dBm`,
     };
   } catch (err) {
     globalThis.clearTimeout(timeoutHandle);
@@ -372,9 +387,9 @@ export async function setEsp32Channel(
     }
 
     const text = await response.text();
-    let parsed: Record<string, unknown> = {};
+    let parsed: Partial<Esp32ChannelJsonResponse> & Record<string, unknown> = {};
     try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
+      parsed = JSON.parse(text) as Partial<Esp32ChannelJsonResponse> & Record<string, unknown>;
     } catch {
       // ignore
     }
@@ -393,8 +408,8 @@ export async function setEsp32Channel(
     return {
       ok: true,
       channel: extractChannel(parsed) ?? channel,
-      txPowerDbm: tx.dbm ?? undefined,
-      txPowerText: tx.text,
+      tx_power_dbm: tx.dbm ?? undefined,
+      tx_power_label: tx.label,
     };
   } catch (err) {
     globalThis.clearTimeout(timeoutHandle);

@@ -1,6 +1,6 @@
 export type InterferencePhase = 'SEM_INTERFERENCIA' | 'COM_INTERFERENCIA';
 
-export type PacketStatus = 'OK' | 'TIMEOUT' | 'ERRO';
+export type PacketStatus = 'OK' | 'TIMEOUT' | 'ERRO' | 'reassociando';
 
 export type HttpFetchMode = 'cors-json' | 'no-cors';
 
@@ -20,6 +20,47 @@ export interface RfContext {
   interfererModeActive: string;
   interfererModeBaseline: string;
   txPowerDbm: number;
+  txPowerLabel: string;
+}
+
+export interface Esp32PingJsonResponse {
+  ok: boolean;
+  seq: number;
+  t0: number;
+  rx_count: number;
+  rssi?: number;
+  uptime_ms: number;
+  ch: number;
+  tx_power_dbm: number;
+  tx_power_label: string;
+}
+
+export interface Esp32InfoJsonResponse {
+  ssid: string;
+  channel: number;
+  band: string;
+  ip: string;
+  stations: number;
+  rssi?: number;
+  rx_count: number;
+  tx_power_dbm: number;
+  tx_power_label: string;
+}
+
+export interface Esp32PowerJsonResponse {
+  ok: boolean;
+  tx_power_dbm: number;
+  tx_power_label: string;
+  ch: number;
+  error?: string;
+}
+
+export interface Esp32ChannelJsonResponse {
+  ok: boolean;
+  ch: number;
+  tx_power_dbm: number;
+  tx_power_label: string;
+  error?: string;
 }
 
 export interface ProbeSample {
@@ -31,6 +72,7 @@ export interface ProbeSample {
   stageLabel: string;
   wifiChannel: number;
   txPowerDbm: number | null;
+  txPowerLabel?: string | null;
   nrfRange: string;
   interfererMode: string;
   rttMs: number | null;
@@ -81,6 +123,7 @@ export interface LiveMetrics {
   latestEsp32RssiDbm: number | null;
   latestEsp32Channel: number | null;
   latestEsp32TxPowerDbm: number | null;
+  latestEsp32TxPowerLabel: string | null;
   lastErrorDetail: string | null;
 }
 
@@ -94,8 +137,8 @@ export interface Esp32InfoResult {
   stations?: number;
   rxCount?: number;
   rssiDbm?: number;
-  txPowerDbm?: number;
-  txPowerText?: string;
+  tx_power_dbm?: number;
+  tx_power_label?: string;
   uptimeMs?: number;
   rawText?: string;
   errorMessage?: string;
@@ -104,8 +147,8 @@ export interface Esp32InfoResult {
 export interface Esp32RadioCommandResult {
   ok: boolean;
   channel?: number;
-  txPowerDbm?: number;
-  txPowerText?: string;
+  tx_power_dbm?: number;
+  tx_power_label?: string;
   errorMessage?: string;
 }
 
@@ -148,4 +191,3 @@ export interface SeriesStageSummary {
   phase: InterferencePhase;
   summary: PhaseSummary;
 }
-

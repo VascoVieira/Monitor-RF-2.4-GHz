@@ -158,8 +158,14 @@ export default function App() {
 
   const effectiveTxPowerDbm =
     liveMetrics.latestEsp32TxPowerDbm ??
-    (infoStatus?.ok ? infoStatus.txPowerDbm : undefined) ??
+    (infoStatus?.ok ? infoStatus.tx_power_dbm : undefined) ??
     rfContext.txPowerDbm;
+
+  const effectiveTxPowerLabel =
+    liveMetrics.latestEsp32TxPowerLabel ??
+    (infoStatus?.ok ? infoStatus.tx_power_label : undefined) ??
+    rfContext.txPowerLabel ??
+    `${effectiveTxPowerDbm} dBm`;
 
   const effectiveEsp32Channel =
     liveMetrics.latestEsp32Channel ??
@@ -274,7 +280,7 @@ export default function App() {
                   Canal Wi-Fi {effectiveSpec.channel} ({effectiveSpec.centerMhz} MHz)
                 </span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">TX {effectiveTxPowerDbm} dBm</span>
+                <span className="font-mono tabular-nums">TX {effectiveTxPowerLabel}</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums">
                   RSSI {effectiveRssiDbm !== null ? `${effectiveRssiDbm} dBm` : '—'}
@@ -335,7 +341,7 @@ export default function App() {
                   {infoStatus.ssid ? ` · SSID: ${infoStatus.ssid}` : ''}
                   {infoStatus.band ? ` (${infoStatus.band})` : ''}
                   {infoStatus.channel !== undefined ? ` · Canal AP: ${infoStatus.channel}` : ''}
-                  {infoStatus.txPowerText ? ` · TX: ${infoStatus.txPowerText}` : ''}
+                  {infoStatus.tx_power_label ? ` · TX: ${infoStatus.tx_power_label}` : ''}
                   {infoStatus.stations !== undefined ? ` · Estações: ${infoStatus.stations}` : ''}
                   {infoStatus.rxCount !== undefined ? ` · rx_count: ${infoStatus.rxCount}` : ''}
                   {infoStatus.rssiDbm !== undefined ? ` · rssi: ${infoStatus.rssiDbm} dBm` : ''}
@@ -353,7 +359,7 @@ export default function App() {
                 Controlo Remoto do Rádio ESP32
               </div>
               <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                Estado sincronizado: Canal {effectiveSpec.channel} ({effectiveSpec.centerMhz} MHz) · TX {effectiveTxPowerDbm} dBm
+                Estado sincronizado: Canal {effectiveSpec.channel} ({effectiveSpec.centerMhz} MHz) · TX {effectiveTxPowerLabel}
               </div>
             </div>
 

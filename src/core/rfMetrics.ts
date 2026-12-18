@@ -11,7 +11,8 @@ export function summarizeSampleSlice(
   filtered: ProbeSample[],
   intervalMs: number
 ): PhaseSummary {
-  const total = filtered.length;
+  const measurable = filtered.filter((s) => s.status !== 'reassociando');
+  const total = measurable.length;
   if (total === 0) {
     return {
       total: 0,
@@ -33,7 +34,7 @@ export function summarizeSampleSlice(
   let errorCount = 0;
   const rtts: number[] = [];
 
-  for (const s of filtered) {
+  for (const s of measurable) {
     if (s.status === 'OK' && s.rttMs !== null) {
       okCount += 1;
       rtts.push(s.rttMs);
@@ -49,10 +50,11 @@ export function summarizeSampleSlice(
   // Estimate effective active time for this phase from total sample count * interval or observed span
   const estimatedSpanSec = Math.max(intervalMs / 1000, (total * intervalMs) / 1000);
   const observedSpanSec =
-    filtered.length >= 2
+    measurable.length >= 2
       ? Math.max(
           estimatedSpanSec * 0.5,
-          (filtered[filtered.length - 1].timestampMs - filtered[0].timestampMs + intervalMs) / 1000
+          (measurable[measurable.length - 1].timestampMs - measurable[0].timestampMs + intervalMs) /
+            1000
         )
       : estimatedSpanSec;
   const packetsPerSec = okCount > 0 ? okCount / observedSpanSec : 0;
@@ -156,7 +158,19 @@ export function computeWindowLossPct(
   nextStatus: PacketStatus,
   windowSize: number
 ): number {
-  const recent = previousSamples.slice(-(windowSize - 1));
+  const measurablePrev = previousSamples.filter((s) => s.status !== 'reassociando');
+
+  if (nextStatus === 'reassociando') {
+    const currentWin = measurablePrev.slice(-windowSize);
+    if (currentWin.length === 0) return 0;
+    let lost = 0;
+    for (const s of currentWin) {
+      if (s.status !== 'OK') lost += 1;
+    }
+    return (lost / currentWin.length) * 100;
+  }
+
+  const recent = measurablePrev.slice(-(windowSize - 1));
   const totalInWindow = recent.length + 1;
   let lost = nextStatus === 'OK' ? 0 : 1;
   for (const s of recent) {
@@ -171,8 +185,11 @@ export function computeLiveMetrics(
   isRunning: boolean,
   lastErrorDetail: string | null
 ): LiveMetrics {
-  const totalSent = samples.length;
-  if (totalSent === 0) {
+  const measurable = samples.filter((s) => s.status !== 'reassociando');
+  const latest = samples.length > 0 ? samples[samples.length - 1] : null;
+  const totalSent = measurable.length;
+
+  if (totalSent === 0 || !latest) {
     return {
       currentRttMs: null,
       avgRttMs: null,
@@ -185,55 +202,61 @@ export function computeLiveMetrics(
       totalSent: 0,
       totalReceived: 0,
       totalLost: 0,
-      lastStatus: null,
+      lastStatus: latest ? latest.status : null,
       latestRxCountEsp32: null,
       latestEsp32RssiDbm: null,
-      latestEsp32Channel: null,
-      latestEsp32TxPowerDbm: null,
+      latestEsp32Channel: latest ? latest.wifiChannel : null,
+      latestEsp32TxPowerDbm: latest ? latest.txPowerDbm : null,
+      latestEsp32TxPowerLabel: latest?.txPowerLabel ?? null,
       lastErrorDetail,
     };
   }
 
-  const okSamples = samples.filter((s) => s.status === 'OK' && s.rttMs !== null);
+  const okSamples = measurable.filter((s) => s.status === 'OK' && s.rttMs !== null);
   const totalReceived = okSamples.length;
   const totalLost = totalSent - totalReceived;
   const sessionLossPct = (totalLost / totalSent) * 100;
 
-  const latest = samples[samples.length - 1];
   const windowLossPct = latest.windowLossPct;
 
   let currentRttMs: number | null = null;
-  for (let i = samples.length - 1; i >= 0; i--) {
-    if (samples[i].status === 'OK' && samples[i].rttMs !== null) {
-      currentRttMs = samples[i].rttMs;
+  for (let i = measurable.length - 1; i >= 0; i--) {
+    if (measurable[i].status === 'OK' && measurable[i].rttMs !== null) {
+      currentRttMs = measurable[i].rttMs;
       break;
     }
   }
 
   let latestRxCountEsp32: number | null = null;
-  for (let i = samples.length - 1; i >= 0; i--) {
-    if (samples[i].rxCountEsp32 !== null) {
-      latestRxCountEsp32 = samples[i].rxCountEsp32;
+  for (let i = measurable.length - 1; i >= 0; i--) {
+    if (measurable[i].rxCountEsp32 !== null) {
+      latestRxCountEsp32 = measurable[i].rxCountEsp32;
       break;
     }
   }
 
+  // Fresh RSSI arrives on every /ping response from ESP32
   let latestEsp32RssiDbm: number | null = null;
-  for (let i = samples.length - 1; i >= 0; i--) {
-    if (samples[i].esp32RssiDbm !== null) {
-      latestEsp32RssiDbm = samples[i].esp32RssiDbm;
+  for (let i = measurable.length - 1; i >= 0; i--) {
+    if (measurable[i].status === 'OK' && measurable[i].esp32RssiDbm !== null) {
+      latestEsp32RssiDbm = measurable[i].esp32RssiDbm;
       break;
     }
   }
 
   let latestEsp32Channel: number | null = null;
   let latestEsp32TxPowerDbm: number | null = null;
+  let latestEsp32TxPowerLabel: string | null = null;
   for (let i = samples.length - 1; i >= 0; i--) {
-    if (latestEsp32Channel === null && samples[i].status === 'OK') {
+    if (
+      latestEsp32Channel === null &&
+      (samples[i].status === 'OK' || samples[i].status === 'reassociando')
+    ) {
       latestEsp32Channel = samples[i].wifiChannel;
     }
     if (latestEsp32TxPowerDbm === null && samples[i].txPowerDbm !== null) {
       latestEsp32TxPowerDbm = samples[i].txPowerDbm;
+      latestEsp32TxPowerLabel = samples[i].txPowerLabel ?? null;
     }
     if (latestEsp32Channel !== null && latestEsp32TxPowerDbm !== null) break;
   }
@@ -257,7 +280,8 @@ export function computeLiveMetrics(
   }
 
   // Compute valid pps and goodput (kbps) over a recent 2-second window
-  const refTime = latest.timestampMs;
+  const latestMeasurable = measurable[measurable.length - 1];
+  const refTime = latestMeasurable.timestampMs;
   const recentOk = okSamples.filter((s) => refTime - s.timestampMs <= 2000);
   let packetsPerSec = 0;
   let goodputKbps = 0;
@@ -290,6 +314,7 @@ export function computeLiveMetrics(
     latestEsp32RssiDbm,
     latestEsp32Channel,
     latestEsp32TxPowerDbm,
+    latestEsp32TxPowerLabel,
     lastErrorDetail,
   };
 }

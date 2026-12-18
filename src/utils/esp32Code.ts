@@ -1,8 +1,8 @@
 export const ESP32_SOFTAP_CODE = `/*
- * ESP32 SoftAP — Servidor HTTP para Monitor RF 2,4 GHz
+ * ESP32 SoftAP — Servidor HTTP para Monitor RF 2,4 GHz (v2 corrigido)
  * Endpoints:
- *   GET /ping?seq=N&t0=MS -> devolve ok, seq, t0, rx_count, uptime_ms, ch, tx_power
- *   GET /info             -> devolve ssid, channel, band, ip, stations, rx_count, tx_power
+ *   GET /ping?seq=N&t0=MS -> ok, seq, t0, rx_count, rssi, uptime_ms, ch, tx_power_dbm, tx_power_label
+ *   GET /info             -> ssid, channel, band, ip, stations, rssi, rx_count, tx_power_dbm, tx_power_label
  *   GET /power?dbm=<val>  -> ajusta potência TX (-1..19.5 dBm) em tempo real
  *   GET /channel?ch=1..13 -> altera o canal do SoftAP em tempo real
  */
@@ -20,8 +20,10 @@ WebServer server(HTTP_PORT);
 
 volatile uint32_t totalPingsRecebidos = 0;
 wifi_power_t potenciaAtual = WIFI_POWER_5dBm;
+float potenciaDbmAtual = 5.0f;
 String potenciaTextoAtual = "5 dBm";
 
+// Lê o RSSI real da estação ligada (0 se nenhuma estação, ou leitura indisponível)
 int obterRssiEstacao() {
   wifi_sta_list_t staList;
   if (esp_wifi_ap_get_sta_list(&staList) == ESP_OK && staList.num > 0) {
@@ -36,22 +38,23 @@ void configurarHeadersCORS() {
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
 }
 
-void aplicarPotenciaTX(float dbm, wifi_power_t &nivelOut, String &textoOut) {
-  if (dbm <= -1.0f)      { nivelOut = WIFI_POWER_MINUS_1dBm; textoOut = "-1 dBm"; }
-  else if (dbm <= 2.0f)  { nivelOut = WIFI_POWER_2dBm;       textoOut = "2 dBm"; }
-  else if (dbm <= 5.0f)  { nivelOut = WIFI_POWER_5dBm;       textoOut = "5 dBm"; }
-  else if (dbm <= 7.0f)  { nivelOut = WIFI_POWER_7dBm;       textoOut = "7 dBm"; }
-  else if (dbm <= 8.5f)  { nivelOut = WIFI_POWER_8_5dBm;     textoOut = "8.5 dBm"; }
-  else if (dbm <= 11.0f) { nivelOut = WIFI_POWER_11dBm;      textoOut = "11 dBm"; }
-  else if (dbm <= 13.0f) { nivelOut = WIFI_POWER_13dBm;      textoOut = "13 dBm"; }
-  else if (dbm <= 15.0f) { nivelOut = WIFI_POWER_15dBm;      textoOut = "15 dBm"; }
-  else if (dbm <= 17.0f) { nivelOut = WIFI_POWER_17dBm;      textoOut = "17 dBm"; }
-  else if (dbm <= 18.5f) { nivelOut = WIFI_POWER_18_5dBm;    textoOut = "18.5 dBm"; }
-  else                   { nivelOut = WIFI_POWER_19_5dBm;    textoOut = "19.5 dBm"; }
+void aplicarPotenciaTX(float dbm, wifi_power_t &nivelOut, String &textoOut, float &dbmOut) {
+  if (dbm <= -1.0f)      { nivelOut = WIFI_POWER_MINUS_1dBm; textoOut = "-1 dBm";   dbmOut = -1.0f; }
+  else if (dbm <= 2.0f)  { nivelOut = WIFI_POWER_2dBm;       textoOut = "2 dBm";    dbmOut = 2.0f; }
+  else if (dbm <= 5.0f)  { nivelOut = WIFI_POWER_5dBm;       textoOut = "5 dBm";    dbmOut = 5.0f; }
+  else if (dbm <= 7.0f)  { nivelOut = WIFI_POWER_7dBm;       textoOut = "7 dBm";    dbmOut = 7.0f; }
+  else if (dbm <= 8.5f)  { nivelOut = WIFI_POWER_8_5dBm;     textoOut = "8.5 dBm";  dbmOut = 8.5f; }
+  else if (dbm <= 11.0f) { nivelOut = WIFI_POWER_11dBm;      textoOut = "11 dBm";   dbmOut = 11.0f; }
+  else if (dbm <= 13.0f) { nivelOut = WIFI_POWER_13dBm;      textoOut = "13 dBm";   dbmOut = 13.0f; }
+  else if (dbm <= 15.0f) { nivelOut = WIFI_POWER_15dBm;      textoOut = "15 dBm";   dbmOut = 15.0f; }
+  else if (dbm <= 17.0f) { nivelOut = WIFI_POWER_17dBm;      textoOut = "17 dBm";   dbmOut = 17.0f; }
+  else if (dbm <= 18.5f) { nivelOut = WIFI_POWER_18_5dBm;    textoOut = "18.5 dBm"; dbmOut = 18.5f; }
+  else                   { nivelOut = WIFI_POWER_19_5dBm;    textoOut = "19.5 dBm"; dbmOut = 19.5f; }
 
   WiFi.setTxPower(nivelOut);
   potenciaAtual = nivelOut;
   potenciaTextoAtual = textoOut;
+  potenciaDbmAtual = dbmOut;
 }
 
 bool aplicarCanalWiFi(int novoCanal) {
@@ -71,14 +74,7 @@ void handlePing() {
   String seqStr = server.hasArg("seq") ? server.arg("seq") : "0";
   String t0Str  = server.hasArg("t0")  ? server.arg("t0")  : "0";
 
-  static int ultimoRssi = 0;
-  if (totalPingsRecebidos % 5 == 1 || totalPingsRecebidos == 1) {
-    int leitura = obterRssiEstacao();
-    if (leitura < 0) {
-      ultimoRssi = leitura;
-    }
-  }
-  int staRssi = ultimoRssi;
+  int staRssi = obterRssiEstacao();
 
   configurarHeadersCORS();
 
@@ -90,7 +86,8 @@ void handlePing() {
   if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
   payload += "\\"uptime_ms\\":" + String(millis()) + ",";
   payload += "\\"ch\\":" + String(canalAtual) + ",";
-  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
+  payload += "\\"tx_power_dbm\\":" + String(potenciaDbmAtual, 1) + ",";
+  payload += "\\"tx_power_label\\":\\"" + potenciaTextoAtual + "\\"";
   payload += "}";
 
   server.send(200, "application/json", payload);
@@ -108,7 +105,8 @@ void handleInfo() {
   payload += "\\"stations\\":" + String(WiFi.softAPgetStationNum()) + ",";
   if (staRssi < 0) payload += "\\"rssi\\":" + String(staRssi) + ",";
   payload += "\\"rx_count\\":" + String(totalPingsRecebidos) + ",";
-  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
+  payload += "\\"tx_power_dbm\\":" + String(potenciaDbmAtual, 1) + ",";
+  payload += "\\"tx_power_label\\":\\"" + potenciaTextoAtual + "\\"";
   payload += "}";
 
   server.send(200, "application/json", payload);
@@ -125,11 +123,13 @@ void handlePower() {
   float dbm = server.arg("dbm").toFloat();
   wifi_power_t novoNivel;
   String nivelTexto;
-  aplicarPotenciaTX(dbm, novoNivel, nivelTexto);
+  float dbmAplicado;
+  aplicarPotenciaTX(dbm, novoNivel, nivelTexto, dbmAplicado);
 
   String payload = "{";
   payload += "\\"ok\\":true,";
-  payload += "\\"tx_power\\":\\"" + nivelTexto + "\\",";
+  payload += "\\"tx_power_dbm\\":" + String(dbmAplicado, 1) + ",";
+  payload += "\\"tx_power_label\\":\\"" + nivelTexto + "\\",";
   payload += "\\"ch\\":" + String(canalAtual);
   payload += "}";
 
@@ -157,7 +157,8 @@ void handleChannel() {
   String payload = "{";
   payload += "\\"ok\\":" + String(ok ? "true" : "false") + ",";
   payload += "\\"ch\\":" + String(canalAtual) + ",";
-  payload += "\\"tx_power\\":\\"" + potenciaTextoAtual + "\\"";
+  payload += "\\"tx_power_dbm\\":" + String(potenciaDbmAtual, 1) + ",";
+  payload += "\\"tx_power_label\\":\\"" + potenciaTextoAtual + "\\"";
   payload += "}";
 
   Serial.print("Canal Wi-Fi alterado para: ");
@@ -193,7 +194,8 @@ void setup() {
   } else {
     wifi_power_t nivelInicial;
     String textoInicial;
-    aplicarPotenciaTX(5.0f, nivelInicial, textoInicial);
+    float dbmInicial;
+    aplicarPotenciaTX(5.0f, nivelInicial, textoInicial, dbmInicial);
     Serial.print("SoftAP ativo no canal ");
     Serial.print(canalAtual);
     Serial.print(" | IP: ");

@@ -56,7 +56,18 @@ jobs:
             yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
           fi
 
+      - name: Preparar identificador da versão Debug
+        id: build_meta
+        shell: bash
+        run: |
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          VERSION_TAG="v2.0.${{ github.run_number }}-${SHORT_SHA}-debug"
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Gerar projeto Android Capacitor e ativar HTTP local
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          VERSION_TAG: ${{ steps.build_meta.outputs.version_tag }}
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
@@ -100,6 +111,15 @@ jobs:
               }
             }
             fs.writeFileSync(manifestPath, xml, "utf8");
+
+            for (const gradlePath of ["android/app/build.gradle", "android/app/build.gradle.kts"]) {
+              if (fs.existsSync(gradlePath)) {
+                let gradle = fs.readFileSync(gradlePath, "utf8");
+                gradle = gradle.replace(/(versionCode\s*=?\s*)\d+/, "$1" + process.env.RUN_NUMBER);
+                gradle = gradle.replace(/(versionName\s*=?\s*)"[^"]+"/, "$1\"" + process.env.VERSION_TAG + "\"");
+                fs.writeFileSync(gradlePath, gradle, "utf8");
+              }
+            }
           '
           npx cap sync android
 
@@ -111,11 +131,17 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
+          SRC_APK="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$SRC_APK" ]; then
+            echo "Nenhum APK gerado em app/build/outputs/apk/debug"
+            exit 1
+          fi
+          mv "$SRC_APK" "app/build/outputs/apk/debug/monitor-rf-24ghz-${{ steps.build_meta.outputs.version_tag }}.apk"
 
       - name: Publicar APK como artefacto
         uses: actions/upload-artifact@v4
         with:
-          name: monitor-rf-24ghz-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: monitor-rf-24ghz-apk-${{ steps.build_meta.outputs.version_tag }}
+          path: android/app/build/outputs/apk/debug/monitor-rf-24ghz-${{ steps.build_meta.outputs.version_tag }}.apk
           if-no-files-found: error
           retention-days: 30

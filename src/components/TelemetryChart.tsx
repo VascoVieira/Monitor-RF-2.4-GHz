@@ -229,6 +229,10 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
             <span>Timeout / Erro</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-full bg-sky-500 dark:bg-sky-400 inline-block" />
+            <span>Reassociando (canal)</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 bg-amber-500/20 border border-amber-500/50 inline-block rounded-xs" />
             <span>Com Interferência</span>
           </span>
@@ -250,7 +254,9 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
               className={
                 hoveredSample.status === 'OK'
                   ? 'text-cyan-700 dark:text-cyan-300 font-semibold'
-                  : 'text-rose-600 dark:text-rose-400 font-semibold'
+                  : hoveredSample.status === 'reassociando'
+                    ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                    : 'text-rose-600 dark:text-rose-400 font-semibold'
               }
             >
               {hoveredSample.status === 'OK' && hoveredSample.rttMs !== null
@@ -416,6 +422,28 @@ export const TelemetryChart: React.FC<TelemetryChartProps> = ({
                         : 'fill-cyan-600 dark:fill-cyan-400'
                     }
                   />
+                );
+              }
+              if (s.status === 'reassociando') {
+                const yReassoc = rttPlotTop + 8;
+                return (
+                  <g key={`reassoc-${s.seq}`}>
+                    <line
+                      x1={x}
+                      y1={rttPlotTop}
+                      x2={x}
+                      y2={rttPlotTop + rttPlotH}
+                      className="stroke-sky-500/35 dark:stroke-sky-400/35"
+                      strokeWidth="1.25"
+                      strokeDasharray="3 3"
+                    />
+                    <circle
+                      cx={x}
+                      cy={yReassoc}
+                      r={hoverIdx === idx ? 4 : 2.5}
+                      className="fill-sky-500 dark:fill-sky-400"
+                    />
+                  </g>
                 );
               }
               // Lost packet marker near top of RTT chart

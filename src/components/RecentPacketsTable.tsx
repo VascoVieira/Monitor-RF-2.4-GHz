@@ -63,7 +63,8 @@ export const RecentPacketsTable: React.FC<RecentPacketsTableProps> = ({ samples 
                     {s.stageLabel || (s.phase === 'COM_INTERFERENCIA' ? 'COM INTERF.' : 'BASELINE')}
                   </td>
                   <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    ch{s.wifiChannel} · {s.txPowerDbm !== null ? `${s.txPowerDbm} dBm` : '—'}
+                    ch{s.wifiChannel} ·{' '}
+                    {s.txPowerLabel ?? (s.txPowerDbm !== null ? `${s.txPowerDbm} dBm` : '—')}
                   </td>
                   <td className="py-2 px-3 text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {s.interfererMode}
@@ -72,7 +73,9 @@ export const RecentPacketsTable: React.FC<RecentPacketsTableProps> = ({ samples 
                     className={`py-2 px-3 font-semibold ${
                       s.status === 'OK'
                         ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
+                        : s.status === 'reassociando'
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : 'text-rose-600 dark:text-rose-400'
                     }`}
                   >
                     {s.status}

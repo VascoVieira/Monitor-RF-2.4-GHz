@@ -45,6 +45,7 @@ const DEFAULT_CONTEXT: RfContext = {
   interfererModeActive: 'Fisher-Yates 27..47',
   interfererModeBaseline: 'Pausa',
   txPowerDbm: 5,
+  txPowerLabel: '5 dBm',
 };
 
 const DEFAULT_PROTOCOL: ProtocolConfig = {
@@ -194,6 +195,7 @@ export function useRfMonitor() {
   const isCheckingWifiRef = useRef(isCheckingWifi);
   const timerRef = useRef<number | null>(null);
   const channelResumeTimerRef = useRef<number | null>(null);
+  const reassociatingUntilRef = useRef<number>(0);
 
   // Accurate active-time & sample counters per guided/series phase
   const accumulatedPhaseMsRef = useRef(0);
@@ -244,7 +246,7 @@ export function useRfMonitor() {
   }, []);
 
   const syncRadioFromEsp32 = useCallback(
-    (ch?: number | null, txPowerDbm?: number | null) => {
+    (ch?: number | null, txPowerDbm?: number | null, txPowerLabel?: string | null) => {
       setRfContext((prev) => {
         let changed = false;
         const next = { ...prev };
@@ -267,6 +269,17 @@ export function useRfMonitor() {
           txPowerDbm !== prev.txPowerDbm
         ) {
           next.txPowerDbm = txPowerDbm;
+          next.txPowerLabel =
+            txPowerLabel && txPowerLabel.trim() !== ''
+              ? txPowerLabel.trim()
+              : `${txPowerDbm} dBm`;
+          changed = true;
+        } else if (
+          txPowerLabel &&
+          txPowerLabel.trim() !== '' &&
+          txPowerLabel.trim() !== prev.txPowerLabel
+        ) {
+          next.txPowerLabel = txPowerLabel.trim();
           changed = true;
         }
         return changed ? next : prev;
@@ -328,7 +341,11 @@ export function useRfMonitor() {
       return false;
     }
 
-    syncRadioFromEsp32(info.channel ?? null, info.txPowerDbm ?? null);
+    syncRadioFromEsp32(
+      info.channel ?? null,
+      info.tx_power_dbm ?? null,
+      info.tx_power_label ?? null
+    );
     setWifiGuardError(null);
     return true;
   }, [syncRadioFromEsp32]);
@@ -403,6 +420,9 @@ export function useRfMonitor() {
     }
 
     const tickInterval = window.setInterval(() => {
+      if (performance.now() < reassociatingUntilRef.current) {
+        return;
+      }
       const elapsed = getActiveElapsedMs();
       setElapsedDisplayMs(elapsed);
 
@@ -439,7 +459,9 @@ export function useRfMonitor() {
       const isStandardizedMode =
         proto.protocolMode === 'guided' || proto.protocolMode === 'series';
 
-      if (isStandardizedMode) {
+      const isReassociating = performance.now() < reassociatingUntilRef.current;
+
+      if (!isReassociating && isStandardizedMode) {
         if (proto.limitType === 'time' && getActiveElapsedMs() >= proto.targetSeconds * 1000) {
           finishCurrentGuidedStage();
           return;
@@ -458,31 +480,6 @@ export function useRfMonitor() {
       const ctx = rfContextRef.current;
       const currentPhase = phaseRef.current;
 
-      const result = await pingEsp32(cfg, currentSeq, t0Ms);
-
-      if (cancelled || !isRunningRef.current || currentEpoch !== runEpochRef.current) return;
-
-      if (result.status === 'OK') {
-        consecutiveFailuresRef.current = 0;
-        syncRadioFromEsp32(result.esp32Channel, result.esp32TxPowerDbm);
-      } else {
-        consecutiveFailuresRef.current += 1;
-        if (consecutiveFailuresRef.current >= 3) {
-          setConnectionDroppedDuringRun(true);
-        }
-      }
-
-      const effectiveChannel = result.esp32Channel ?? ctx.wifiChannel;
-      const effectiveTxPower = result.esp32TxPowerDbm ?? ctx.txPowerDbm;
-      const effectiveSpec = getWifiChannelSpec(effectiveChannel);
-
-      const interfererMode =
-        currentPhase === 'COM_INTERFERENCIA'
-          ? effectiveChannel !== ctx.wifiChannel
-            ? `Fisher-Yates ${effectiveSpec.suggestedNrfRange}`
-            : ctx.interfererModeActive.trim() || `Fisher-Yates ${ctx.nrfRange}`
-          : ctx.interfererModeBaseline.trim() || 'Pausa';
-
       const currentProto = protocolConfigRef.current;
       const sampleStepIndex =
         currentProto.protocolMode === 'series'
@@ -500,6 +497,71 @@ export function useRfMonitor() {
               )
             : 'Com Interferência';
 
+      // During channel re-association (~2500 ms), suspend /ping and log 'reassociando' samples without counting packet loss
+      if (isReassociating) {
+        const spec = getWifiChannelSpec(ctx.wifiChannel);
+        const interfererMode =
+          currentPhase === 'COM_INTERFERENCIA'
+            ? ctx.interfererModeActive.trim() || `Fisher-Yates ${spec.suggestedNrfRange}`
+            : ctx.interfererModeBaseline.trim() || 'Pausa';
+
+        appendSample({
+          seq: currentSeq,
+          timestampMs: t0Ms,
+          timestampIso: new Date(t0Ms).toISOString(),
+          phase: currentPhase,
+          stepIndex: sampleStepIndex,
+          stageLabel: sampleStageLabel,
+          wifiChannel: ctx.wifiChannel,
+          txPowerDbm: ctx.txPowerDbm,
+          txPowerLabel: ctx.txPowerLabel,
+          nrfRange: ctx.nrfRange,
+          interfererMode,
+          rttMs: null,
+          status: 'reassociando',
+          rssiDbm: null,
+          esp32RssiDbm: null,
+          rxCountEsp32: null,
+          payloadBytes: 0,
+        });
+
+        const waitMs = Math.max(150, cfg.intervalMs);
+        timerRef.current = window.setTimeout(scheduleNext, waitMs);
+        return;
+      }
+
+      const result = await pingEsp32(cfg, currentSeq, t0Ms);
+
+      if (cancelled || !isRunningRef.current || currentEpoch !== runEpochRef.current) return;
+
+      if (result.status === 'OK') {
+        consecutiveFailuresRef.current = 0;
+        syncRadioFromEsp32(
+          result.esp32Channel,
+          result.tx_power_dbm,
+          result.tx_power_label
+        );
+      } else {
+        consecutiveFailuresRef.current += 1;
+        if (consecutiveFailuresRef.current >= 3) {
+          setConnectionDroppedDuringRun(true);
+        }
+      }
+
+      const effectiveChannel = result.esp32Channel ?? ctx.wifiChannel;
+      const effectiveTxPower = result.tx_power_dbm ?? ctx.txPowerDbm;
+      const effectiveTxPowerLabel =
+        result.tx_power_label ??
+        (result.tx_power_dbm !== null ? `${result.tx_power_dbm} dBm` : ctx.txPowerLabel);
+      const effectiveSpec = getWifiChannelSpec(effectiveChannel);
+
+      const interfererMode =
+        currentPhase === 'COM_INTERFERENCIA'
+          ? effectiveChannel !== ctx.wifiChannel
+            ? `Fisher-Yates ${effectiveSpec.suggestedNrfRange}`
+            : ctx.interfererModeActive.trim() || `Fisher-Yates ${ctx.nrfRange}`
+          : ctx.interfererModeBaseline.trim() || 'Pausa';
+
       appendSample({
         seq: currentSeq,
         timestampMs: t0Ms,
@@ -509,6 +571,7 @@ export function useRfMonitor() {
         stageLabel: sampleStageLabel,
         wifiChannel: effectiveChannel,
         txPowerDbm: effectiveTxPower,
+        txPowerLabel: effectiveTxPowerLabel,
         nrfRange: effectiveChannel !== ctx.wifiChannel ? effectiveSpec.suggestedNrfRange : ctx.nrfRange,
         interfererMode,
         rttMs: result.rttMs,
@@ -566,6 +629,12 @@ export function useRfMonitor() {
     if (isCheckingWifiRef.current) return;
 
     if (isRunningRef.current) {
+      if (channelResumeTimerRef.current !== null) {
+        window.clearTimeout(channelResumeTimerRef.current);
+        channelResumeTimerRef.current = null;
+      }
+      reassociatingUntilRef.current = 0;
+      setIsSwitchingChannel(false);
       if (
         protocolConfigRef.current.protocolMode !== 'free' &&
         activeRunStartedAtRef.current !== null
@@ -712,6 +781,12 @@ export function useRfMonitor() {
   const repeatCurrentOrLastStage = useCallback(() => {
     const proto = protocolConfigRef.current;
     runEpochRef.current += 1;
+    if (channelResumeTimerRef.current !== null) {
+      window.clearTimeout(channelResumeTimerRef.current);
+      channelResumeTimerRef.current = null;
+    }
+    reassociatingUntilRef.current = 0;
+    setIsSwitchingChannel(false);
 
     if (proto.protocolMode === 'free') {
       seqRef.current = 0;
@@ -821,6 +896,12 @@ export function useRfMonitor() {
     if (!canStart) return;
 
     runEpochRef.current += 1;
+    if (channelResumeTimerRef.current !== null) {
+      window.clearTimeout(channelResumeTimerRef.current);
+      channelResumeTimerRef.current = null;
+    }
+    reassociatingUntilRef.current = 0;
+    setIsSwitchingChannel(false);
     seqRef.current = 0;
     consecutiveFailuresRef.current = 0;
     samplesRef.current = [];
@@ -917,6 +998,12 @@ export function useRfMonitor() {
   const setProtocolMode = useCallback((mode: ProtocolMode) => {
     if (mode === protocolConfigRef.current.protocolMode) return;
     runEpochRef.current += 1;
+    if (channelResumeTimerRef.current !== null) {
+      window.clearTimeout(channelResumeTimerRef.current);
+      channelResumeTimerRef.current = null;
+    }
+    reassociatingUntilRef.current = 0;
+    setIsSwitchingChannel(false);
     if (isRunningRef.current) {
       if (activeRunStartedAtRef.current !== null) {
         accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
@@ -944,6 +1031,7 @@ export function useRfMonitor() {
       window.clearTimeout(channelResumeTimerRef.current);
       channelResumeTimerRef.current = null;
     }
+    reassociatingUntilRef.current = 0;
     setIsSwitchingChannel(false);
     if (isRunningRef.current) {
       isRunningRef.current = false;
@@ -973,7 +1061,11 @@ export function useRfMonitor() {
     const res = await checkEsp32Info(configRef.current);
     setInfoStatus(res);
     if (res.ok) {
-      syncRadioFromEsp32(res.channel ?? null, res.txPowerDbm ?? null);
+      syncRadioFromEsp32(
+        res.channel ?? null,
+        res.tx_power_dbm ?? null,
+        res.tx_power_label ?? null
+      );
       setWifiGuardError(null);
     }
     setIsTestingInfo(false);
@@ -985,10 +1077,14 @@ export function useRfMonitor() {
       setRadioFeedback(null);
       const res = await setEsp32TxPower(configRef.current, dbm);
       if (res.ok) {
-        syncRadioFromEsp32(res.channel ?? null, res.txPowerDbm ?? dbm);
+        syncRadioFromEsp32(
+          res.channel ?? null,
+          res.tx_power_dbm ?? dbm,
+          res.tx_power_label ?? null
+        );
         setRadioFeedback({
           ok: true,
-          message: `Potência TX aplicada no ESP32: ${res.txPowerText ?? `${dbm} dBm`}`,
+          message: `Potência TX aplicada no ESP32: ${res.tx_power_label ?? `${res.tx_power_dbm ?? dbm} dBm`}`,
         });
       } else {
         setRadioFeedback({
@@ -1010,13 +1106,16 @@ export function useRfMonitor() {
 
       const wasRunning = isRunningRef.current;
       if (wasRunning) {
+        runEpochRef.current += 1;
+        if (timerRef.current !== null) {
+          window.clearTimeout(timerRef.current);
+          timerRef.current = null;
+        }
         if (activeRunStartedAtRef.current !== null) {
           accumulatedPhaseMsRef.current += performance.now() - activeRunStartedAtRef.current;
           activeRunStartedAtRef.current = null;
           setElapsedDisplayMs(accumulatedPhaseMsRef.current);
         }
-        isRunningRef.current = false;
-        setIsRunning(false);
       }
 
       setIsSwitchingChannel(true);
@@ -1029,23 +1128,46 @@ export function useRfMonitor() {
 
       if (res.ok) {
         const appliedCh = res.channel ?? ch;
-        syncRadioFromEsp32(appliedCh, res.txPowerDbm ?? null);
+        const appliedSpec = getWifiChannelSpec(appliedCh);
+        const appliedPowerDbm = res.tx_power_dbm ?? rfContextRef.current.txPowerDbm;
+        const appliedPowerLabel =
+          res.tx_power_label ??
+          (res.tx_power_dbm !== undefined ? `${res.tx_power_dbm} dBm` : rfContextRef.current.txPowerLabel);
+
+        // Update ref synchronously so immediate 'reassociando' samples reflect the new channel & TX power
+        rfContextRef.current = {
+          ...rfContextRef.current,
+          wifiChannel: appliedSpec.channel,
+          nrfRange: appliedSpec.suggestedNrfRange,
+          interfererModeActive: `Fisher-Yates ${appliedSpec.suggestedNrfRange}`,
+          txPowerDbm: appliedPowerDbm,
+          txPowerLabel: appliedPowerLabel,
+        };
+        syncRadioFromEsp32(appliedCh, res.tx_power_dbm ?? null, res.tx_power_label ?? null);
 
         if (wasRunning) {
+          reassociatingUntilRef.current = performance.now() + 2500;
           setRadioFeedback({
             ok: true,
-            message: `Canal ${appliedCh} aplicado no ESP32. Pausa de 2,5 s para reassociação Wi-Fi antes de retomar sondagem…`,
+            message: `Canal ${appliedCh} aplicado no ESP32. Pausa de 2,5 s em /ping ("reassociando") para reassociação Wi-Fi…`,
           });
+          isRunningRef.current = true;
+          setIsRunning(true);
+          setLoopGeneration((g) => g + 1);
+
           channelResumeTimerRef.current = window.setTimeout(() => {
             channelResumeTimerRef.current = null;
+            reassociatingUntilRef.current = 0;
+            consecutiveFailuresRef.current = 0;
             setIsSwitchingChannel(false);
             setRadioFeedback({
               ok: true,
-              message: `Canal ${appliedCh} ativo e sondagem retomada.`,
+              message: `Canal ${appliedCh} ativo e sondagem /ping retomada.`,
             });
-            activeRunStartedAtRef.current = performance.now();
-            isRunningRef.current = true;
-            setIsRunning(true);
+            if (isRunningRef.current) {
+              activeRunStartedAtRef.current = performance.now();
+              setLoopGeneration((g) => g + 1);
+            }
           }, 2500);
         } else {
           setRadioFeedback({
@@ -1054,6 +1176,7 @@ export function useRfMonitor() {
           });
           channelResumeTimerRef.current = window.setTimeout(() => {
             channelResumeTimerRef.current = null;
+            reassociatingUntilRef.current = 0;
             setIsSwitchingChannel(false);
             setRadioFeedback({
               ok: true,
@@ -1062,7 +1185,12 @@ export function useRfMonitor() {
           }, 2500);
         }
       } else {
+        reassociatingUntilRef.current = 0;
         setIsSwitchingChannel(false);
+        if (wasRunning && isRunningRef.current) {
+          activeRunStartedAtRef.current = performance.now();
+          setLoopGeneration((g) => g + 1);
+        }
         setRadioFeedback({
           ok: false,
           message: res.errorMessage ?? 'Não foi possível alterar o canal no ESP32.',
